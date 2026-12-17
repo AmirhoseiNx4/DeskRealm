@@ -1,5 +1,7 @@
 # DeskRealm 0.8.6
 
+[![Build and release](https://github.com/AmirhoseiNx4/DeskRealm/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/AmirhoseiNx4/DeskRealm/actions/workflows/build-and-release.yml)
+
 **A Windows virtual-desktop workspace manager with physical-monitor-aware icon layouts.**
 
 DeskRealm gives each managed Windows virtual desktop its own workspace folder, wallpaper, hotkeys and saved icon layout. Layouts stay associated with the same physical monitor when Windows changes the Primary display or renumbers screens.
