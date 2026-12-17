@@ -28,8 +28,8 @@ DisableProgramGroupPage=yes
 DisableDirPage=yes
 DisableReadyPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir={#OutputDir}
 OutputBaseFilename=DeskRealm-Setup
@@ -62,7 +62,7 @@ Name: "{autoprograms}\DeskRealm\DeskRealm"; Filename: "{app}\DeskRealm.App.exe";
 Filename: "{app}\DeskRealm.App.exe"; Description: "Launch DeskRealm"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v ""DeskRealm"" /f"; Flags: runhidden; Check: IsDeskRealmStartupEntry
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v ""DeskRealm"" /f"; Flags: runhidden; Check: IsDeskRealmStartupEntry; RunOnceId: "RemoveDeskRealmStartupEntry"
 
 [Code]
 function IsDeskRealmStartupEntry: Boolean;
