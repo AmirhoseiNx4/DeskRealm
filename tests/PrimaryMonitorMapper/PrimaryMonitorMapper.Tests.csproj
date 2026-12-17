@@ -16,5 +16,3 @@
     <Compile Include="..\..\src\DeskRealm.App\Services\DeletedRealmBackupService.cs" Link="DeletedRealmBackupService.cs" />
   </ItemGroup>
 </Project>
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

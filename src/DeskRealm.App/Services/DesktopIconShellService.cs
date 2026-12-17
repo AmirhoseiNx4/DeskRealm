@@ -998,5 +998,158 @@ internal sealed class DesktopIconShellService
         [PreserveSig]
         int GetViewStateStream(uint grfMode, out IStream ppStrm);
 
+        [PreserveSig]
+        int GetControlWindow(uint id, out IntPtr lphwnd);
 
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
+        [PreserveSig]
+        int SendControlMsg(uint id, uint uMsg, UIntPtr wParam, IntPtr lParam, out IntPtr pret);
+
+        [PreserveSig]
+        int QueryActiveShellView([MarshalAs(UnmanagedType.Interface)] out IShellView ppshv);
+
+        [PreserveSig]
+        int OnViewWindowActive(IShellView pshv);
+
+        [PreserveSig]
+        int SetToolbarItems(IntPtr lpButtons, uint nButtons, uint uFlags);
+    }
+
+    [ComImport]
+    [Guid("000214E3-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellView
+    {
+    }
+
+    [ComImport]
+    [Guid("000214E6-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellFolder
+    {
+        [PreserveSig]
+        int ParseDisplayName(
+            IntPtr hwnd,
+            IntPtr pbc,
+            [MarshalAs(UnmanagedType.LPWStr)] string pszDisplayName,
+            out uint pchEaten,
+            out IntPtr ppidl,
+            ref uint pdwAttributes);
+
+        [PreserveSig]
+        int EnumObjects(IntPtr hwnd, uint grfFlags, out IntPtr ppenumIDList);
+
+        [PreserveSig]
+        int BindToObject(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+
+        [PreserveSig]
+        int BindToStorage(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+
+        [PreserveSig]
+        int CompareIDs(IntPtr lParam, IntPtr pidl1, IntPtr pidl2);
+
+        [PreserveSig]
+        int CreateViewObject(IntPtr hwndOwner, ref Guid riid, out IntPtr ppv);
+
+        [PreserveSig]
+        int GetAttributesOf(uint cidl, IntPtr[] apidl, ref uint rgfInOut);
+
+        [PreserveSig]
+        int GetUIObjectOf(IntPtr hwndOwner, uint cidl, IntPtr[] apidl, ref Guid riid, IntPtr rgfReserved, out IntPtr ppv);
+
+        [PreserveSig]
+        int GetDisplayNameOf(IntPtr pidl, uint uFlags, out ShellStrRet pName);
+
+        [PreserveSig]
+        int SetNameOf(IntPtr hwnd, IntPtr pidl, [MarshalAs(UnmanagedType.LPWStr)] string pszName, uint uFlags, out IntPtr ppidlOut);
+    }
+
+    [ComImport]
+    [Guid("000214F2-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IEnumIDList
+    {
+        [PreserveSig]
+        int Next(uint celt, out IntPtr rgelt, out uint pceltFetched);
+
+        [PreserveSig]
+        int Skip(uint celt);
+
+        [PreserveSig]
+        int Reset();
+
+        [PreserveSig]
+        int Clone(out IEnumIDList ppenum);
+    }
+
+    [ComImport]
+    [Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFolderView
+    {
+        [PreserveSig]
+        int GetCurrentViewMode(out uint pViewMode);
+
+        [PreserveSig]
+        int SetCurrentViewMode(uint ViewMode);
+
+        [PreserveSig]
+        int GetFolder(ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+        [PreserveSig]
+        int Item(int iItemIndex, out IntPtr ppidl);
+
+        [PreserveSig]
+        int ItemCount(uint uFlags, out int pcItems);
+
+        [PreserveSig]
+        int Items(uint uFlags, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+        [PreserveSig]
+        int GetSelectionMarkedItem(out int piItem);
+
+        [PreserveSig]
+        int GetFocusedItem(out int piItem);
+
+        [PreserveSig]
+        int GetItemPosition(IntPtr pidl, out NativePoint ppt);
+
+        [PreserveSig]
+        int GetSpacing(out NativePoint ppt);
+
+        [PreserveSig]
+        int GetDefaultSpacing(out NativePoint ppt);
+
+        [PreserveSig]
+        int GetAutoArrange();
+
+        [PreserveSig]
+        int SelectItem(int iItem, uint dwFlags);
+
+        [PreserveSig]
+        int SelectAndPositionItems(
+            uint cidl,
+            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IntPtr[] apidl,
+            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] NativePoint[] apt,
+            uint dwFlags);
+    }
+}
+
+internal sealed class ShellViewTransitionException : Exception
+{
+    public ShellViewTransitionException(string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+    }
+}
+
+internal sealed record DesktopViewProbe(
+    string Fingerprint,
+    int VisibleItemCount,
+    int ExpectedEntryCount,
+    int ExpectedNameMatchCount,
+    int PathBackedItemCount,
+    int PathMatchCount,
+    int CommonDesktopPathCount,
+    int OutsideRealmPathCount,
+    int ForeignPathBackedItemCount,
+    bool HasExactRealmMembership);

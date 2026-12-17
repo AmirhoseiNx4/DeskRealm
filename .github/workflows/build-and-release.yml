@@ -164,5 +164,3 @@ jobs:
 
           $target = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME } else { $env:GITHUB_SHA }
           gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

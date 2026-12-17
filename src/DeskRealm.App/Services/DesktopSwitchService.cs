@@ -998,5 +998,2093 @@ internal sealed class DesktopSwitchService
                     variant.SavedAt,
                     variant.IconCount,
                     !string.IsNullOrWhiteSpace(currentTopologyKey) && string.Equals(variant.DisplayTopologyKey, currentTopologyKey, StringComparison.OrdinalIgnoreCase),
+                    variantLocked,
+                    realmLocked || layoutLocked || variantLocked,
+                    true,
+                    realmLocked,
+                    layoutLocked);
+            })
+            .ToList();
+    }
 
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
+    public void LockIconLayoutVariant(Guid desktopId, string displayTopologyKey)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        if (string.IsNullOrWhiteSpace(displayTopologyKey) || string.Equals(displayTopologyKey, "pending-baseline", StringComparison.OrdinalIgnoreCase))
+        {
+            LockIconLayout(desktopId);
+            return;
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        if (!ShouldManageIconLayout(desktop.Id, "variant-lock"))
+        {
+            return;
+        }
+
+        var current = _virtualDesktop.GetCurrentVirtualDesktop();
+        if (desktop.Id == current.Id && !IsLayoutOrRealmLocked(desktop.Id))
+        {
+            var active = GetActiveCurrentRealmOrThrow("variant lock");
+            SaveCurrentIconLayoutBaseline(active.Desktop, active.RealmName, "variant-lock-baseline");
+        }
+
+        var key = BuildVariantLockKey(desktop.Id, displayTopologyKey);
+        Config.LockedIconLayoutVariants[key] = true;
+        _configService.Save(Config);
+        _lastMessage = $"Icon layout variant locked: {desktop.Name}";
+        _logger.Info($"{_lastMessage} ({displayTopologyKey})");
+    }
+
+    public void UnlockIconLayoutVariant(Guid desktopId, string displayTopologyKey)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        if (string.IsNullOrWhiteSpace(displayTopologyKey) || string.Equals(displayTopologyKey, "pending-baseline", StringComparison.OrdinalIgnoreCase))
+        {
+            UnlockIconLayout(desktopId);
+            return;
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        var key = BuildVariantLockKey(desktop.Id, displayTopologyKey);
+        Config.LockedIconLayoutVariants.Remove(key);
+        _configService.Save(Config);
+        _lastMessage = $"Icon layout variant unlocked: {desktop.Name}";
+        _logger.Info($"{_lastMessage} ({displayTopologyKey})");
+    }
+
+    public void DeleteIconLayoutVariant(Guid desktopId, string displayTopologyKey)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        if (string.IsNullOrWhiteSpace(displayTopologyKey) || string.Equals(displayTopologyKey, "pending-baseline", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Cannot delete an icon layout variant that has not been saved yet.");
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        if (!ShouldManageIconLayout(desktop.Id, "variant-delete"))
+        {
+            return;
+        }
+
+        var persistence = new IconLayoutPersistenceService(new DesktopIconShellService(_logger), _knownFolder, _logger);
+        persistence.DeleteVariant(desktop.Id, displayTopologyKey);
+
+        Config.LockedIconLayoutVariants.Remove(BuildVariantLockKey(desktop.Id, displayTopologyKey));
+        _configService.Save(Config);
+
+        _lastMessage = $"Icon layout variant deleted: {desktop.Name}";
+        _logger.Info($"{_lastMessage} ({displayTopologyKey})");
+    }
+
+    public void LockIconLayout(Guid desktopId)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        if (!ShouldManageIconLayout(desktop.Id, "layout-lock"))
+        {
+            return;
+        }
+
+        var current = _virtualDesktop.GetCurrentVirtualDesktop();
+        if (desktop.Id == current.Id && !IsLayoutOrRealmLocked(desktop.Id))
+        {
+            var active = GetActiveCurrentRealmOrThrow("layout lock");
+            SaveCurrentIconLayoutBaseline(active.Desktop, active.RealmName, "layout-lock-baseline");
+        }
+        else if (desktop.Id != current.Id)
+        {
+            _logger.Info($"Layout lock marked for non-current desktop; existing saved layout will be protected, and a baseline will be captured on first visit if none exists: {desktop.Name} {desktop.Id:B}.");
+        }
+        else
+        {
+            _logger.Info($"Layout lock requested while already protected; baseline not overwritten: {desktop.Name} {desktop.Id:B}.");
+        }
+
+        Config.LockedIconLayouts[desktop.Id.ToString("B")] = true;
+        _configService.Save(Config);
+        _lastMessage = $"Layout locked: {desktop.Name}";
+        _logger.Info(_lastMessage);
+    }
+
+    public void UnlockIconLayout(Guid desktopId)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        Config.LockedIconLayouts.Remove(desktop.Id.ToString("B"));
+        _configService.Save(Config);
+        _lastMessage = $"Layout unlocked: {desktop.Name}";
+        _logger.Info(_lastMessage);
+    }
+
+    public void LockRealmLayoutsForDesktop(Guid desktopId)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        if (!ShouldManageIconLayout(desktop.Id, "realm-layout-lock"))
+        {
+            return;
+        }
+
+        var realmPath = ResolveRealmPath(desktop, createIfMissing: true);
+        var realmKey = BuildRealmLockKey(realmPath);
+        var current = _virtualDesktop.GetCurrentVirtualDesktop();
+        if (desktop.Id == current.Id && !IsLayoutOrRealmLocked(desktop.Id))
+        {
+            var active = GetActiveCurrentRealmOrThrow("realm lock");
+            SaveCurrentIconLayoutBaseline(active.Desktop, active.RealmName, "realm-lock-baseline");
+        }
+        else if (desktop.Id != current.Id)
+        {
+            _logger.Info($"Realm lock marked from non-current desktop; all layouts assigned to this realm are now protected: {realmPath}.");
+        }
+        else
+        {
+            _logger.Info($"Realm lock requested while already protected; baseline not overwritten: {realmPath}.");
+        }
+
+        Config.LockedRealms[realmKey] = true;
+        RemoveLegacyRealmLockGuidsForRealm(realmKey);
+        _configService.Save(Config);
+        _lastMessage = $"Realm locked: {Path.GetFileName(realmPath)}";
+        _logger.Info(_lastMessage);
+    }
+
+    public void UnlockRealmLayoutsForDesktop(Guid desktopId)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var desktop = FindVirtualDesktopOrThrow(desktopId);
+        var realmPath = ResolveRealmPath(desktop, createIfMissing: true);
+        var realmKey = BuildRealmLockKey(realmPath);
+        Config.LockedRealms.Remove(realmKey);
+        Config.LockedRealms.Remove(desktop.Id.ToString("B"));
+        RemoveLegacyRealmLockGuidsForRealm(realmKey);
+        _configService.Save(Config);
+        _lastMessage = $"Realm unlocked: {Path.GetFileName(realmPath)}";
+        _logger.Info(_lastMessage);
+    }
+
+
+
+
+    public bool ShouldOfferInitialDesktopImport()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        return Config.InitialDesktopImportPromptEnabled &&
+               !Config.InitialDesktopImportPromptCompleted &&
+               !string.IsNullOrWhiteSpace(Config.OriginalDesktopPath) &&
+               Directory.Exists(Config.OriginalDesktopPath) &&
+               PathsEqual(_knownFolder.GetDesktopPath(), Config.OriginalDesktopPath);
+    }
+
+    public IReadOnlyList<VirtualDesktopInfo> GetVirtualDesktopsSnapshot()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        return _virtualDesktop.GetVirtualDesktops();
+    }
+
+    public Guid GetCurrentVirtualDesktopId()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        return _virtualDesktop.GetCurrentVirtualDesktop().Id;
+    }
+
+    public int SkipInitialDesktopImportAndCreateOriginalDesktopShortcuts()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var created = CreateOriginalDesktopShortcutsInManagedRealms();
+        Config.InitialDesktopImportPromptCompleted = true;
+        _configService.Save(Config);
+        _lastMessage = $"Initial Desktop import skipped. Original Desktop shortcuts created: {created}.";
+        _logger.Info(_lastMessage);
+        return created;
+    }
+
+    public int CreateOriginalDesktopShortcutsInManagedRealms()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var originalDesktop = Config.OriginalDesktopPath
+            ?? throw new InvalidOperationException("originalDesktopPath is missing from config.");
+
+        if (!Directory.Exists(originalDesktop))
+        {
+            throw new DirectoryNotFoundException($"Original Desktop not found: {originalDesktop}");
+        }
+
+        var realmsRoot = Config.RealmsRoot
+            ?? throw new InvalidOperationException("realmsRoot is missing from config.");
+
+        Directory.CreateDirectory(realmsRoot);
+
+        var created = 0;
+        var desktops = _virtualDesktop.GetVirtualDesktops();
+        foreach (var desktop in desktops.OrderBy(d => d.Number))
+        {
+            var realmPath = ResolveRealmPath(desktop, createIfMissing: true);
+            if (PathsEqual(realmPath, originalDesktop))
+            {
+                _logger.Info($"Original Desktop shortcut skipped for {desktop.Name}: realm is the original Desktop ({realmPath}).");
+                continue;
+            }
+
+            if (!IsPathInsideOrEqual(realmPath, realmsRoot))
+            {
+                _logger.Info($"Original Desktop shortcut skipped for {desktop.Name}: realm is external to DeskRealm root ({realmPath}).");
+                continue;
+            }
+
+            Directory.CreateDirectory(realmPath);
+            var shortcutPath = Path.Combine(realmPath, "DeskRealm - Original Desktop.lnk");
+            CreateFolderShortcut(shortcutPath, originalDesktop, "Open the original Windows Desktop captured before DeskRealm switching.");
+            created++;
+            _logger.Info($"Original Desktop shortcut created: {shortcutPath} -> {originalDesktop}");
+        }
+
+        if (created == 0)
+        {
+            throw new InvalidOperationException("No original Desktop shortcut was created: no DeskRealm-managed realm was available.");
+        }
+
+        _lastMessage = $"Original Desktop shortcuts created: {created}.";
+        return created;
+    }
+
+    public void ImportOriginalDesktopToVirtualDesktop(Guid targetDesktopId, bool saveLayout)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        var originalDesktop = Config.OriginalDesktopPath
+            ?? throw new InvalidOperationException("originalDesktopPath is missing from config.");
+
+        if (!Directory.Exists(originalDesktop))
+        {
+            throw new DirectoryNotFoundException($"Original Desktop not found: {originalDesktop}");
+        }
+
+        var knownDesktop = _knownFolder.GetDesktopPath();
+        if (!PathsEqual(knownDesktop, originalDesktop))
+        {
+            throw new InvalidOperationException(
+                "Initial Desktop import refused: the active known Desktop is no longer the original Desktop. " +
+                $"Expected: {originalDesktop}. Current: {knownDesktop}.");
+        }
+
+        var targetDesktop = _virtualDesktop.GetVirtualDesktops().FirstOrDefault(d => d.Id == targetDesktopId)
+            ?? throw new InvalidOperationException($"Target virtual desktop not found: {targetDesktopId:B}");
+
+        EnsureOriginalDesktopNotAssignedToAnotherDesktop(targetDesktop.Id, originalDesktop);
+
+        var targetKey = targetDesktop.Id.ToString("B");
+        var previousAssignment = Config.Assignments.TryGetValue(targetKey, out var previous)
+            ? previous
+            : string.Empty;
+
+        Config.Assignments[targetKey] = originalDesktop;
+        Config.InitialDesktopImportPromptCompleted = true;
+        _configService.Save(Config);
+
+        var targetRealmName = GetAssignmentDisplayName(originalDesktop);
+
+        if (saveLayout && Config.IconLayoutPersistenceEnabled &&
+            ShouldManageIconLayout(targetDesktop.Id, "initial-desktop-import"))
+        {
+            EnsureIconLayoutsNotDisabledForSession();
+            _iconLayouts.Save(targetDesktop.Id, targetRealmName, Config.IconLayoutWorkerTimeoutMs);
+            _logger.Info($"Initial Desktop import layout saved for linked original Desktop: {targetRealmName} {targetDesktop.Id:B}.");
+        }
+
+        _lastDesktopId = null;
+        _lastMessage = $"Original Desktop associated with {targetDesktop.Name} without moving files.";
+        _logger.Info(
+            $"Initial Desktop import completed: target={targetDesktop.Name} {targetDesktop.Id:B}, " +
+            $"mode=link-original-desktop, original={originalDesktop}, previousAssignment={previousAssignment}, saveLayout={saveLayout}.");
+    }
+
+    public void SaveIconLayoutNow(bool overwriteLockedLayout = false)
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        EnsureIconLayoutPersistenceEnabled();
+        var knownDesktop = _knownFolder.GetDesktopPath();
+        if (!TryFindAssignmentByRealmPath(knownDesktop, out var desktopId, out var realmName))
+        {
+            throw new InvalidOperationException(
+                "Cannot save icon layout: the active known Desktop does not match any assigned DeskRealm realm. " +
+                $"Active Desktop: {knownDesktop}");
+        }
+
+        if (!ShouldManageIconLayout(desktopId, "manual-save"))
+        {
+            return;
+        }
+
+        EnsureKnownDesktopAssignmentIsCurrentDesktop(desktopId, realmName, "manual-save");
+        EnsureIconLayoutsNotDisabledForSession();
+        if (IsLayoutOrRealmLocked(desktopId))
+        {
+            if (!overwriteLockedLayout)
+            {
+                throw new InvalidOperationException(
+                    "Locked layout: a manual save would overwrite protected positions. " +
+                    "Confirm the overwrite explicitly from the DeskRealm UI.");
+            }
+
+            _logger.Warn($"Locked icon layout manual overwrite confirmed: {realmName} {desktopId:B}.");
+        }
+
+        _iconLayouts.SaveCurrentVariant(desktopId, realmName, Config.IconLayoutWorkerTimeoutMs);
+        _lastMessage = $"Current icon layout variant saved: {realmName}";
+        _logger.Info(_lastMessage);
+    }
+
+    public void RestoreIconLayoutNow()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+
+        EnsureIconLayoutPersistenceEnabled();
+        var current = _virtualDesktop.GetCurrentVirtualDesktop();
+        var realmPath = ResolveRealmPath(current, createIfMissing: true);
+        var knownDesktop = _knownFolder.GetDesktopPath();
+
+        if (!ShouldManageIconLayout(current.Id, "manual-restore"))
+        {
+            return;
+        }
+
+        if (!PathsEqual(knownDesktop, realmPath))
+        {
+            throw new InvalidOperationException(
+                "Cannot restore icon layout: the active known Desktop is not the current virtual desktop realm. " +
+                $"Expected: {realmPath}. Current: {knownDesktop}. Run Refresh now first.");
+        }
+
+        EnsureIconLayoutsNotDisabledForSession();
+
+        var realmName = Path.GetFileName(realmPath);
+        _iconLayouts.RestoreWhenReady(
+            current.Id,
+            realmName,
+            realmPath,
+            Config.ShellViewReadyTimeoutMs,
+            Config.IconLayoutRestoreVerificationTimeoutMs,
+            Config.IconLayoutWorkerTimeoutMs);
+        _lastMessage = $"Icon layout restored: {Path.GetFileName(realmPath)}";
+        _logger.Info(_lastMessage);
+    }
+
+    public void SetEnabled(bool enabled)
+    {
+        Config.Enabled = enabled;
+        _configService.Save(Config);
+        _lastMessage = enabled ? "DeskRealm enabled." : "DeskRealm paused.";
+        _logger.Info(_lastMessage);
+    }
+
+    public void RestoreOriginalDesktop()
+    {
+        SaveIconLayoutForKnownDesktopIfRealm(_knownFolder.GetDesktopPath(), "restore-original/save-before-restore");
+
+        var original = Config.OriginalDesktopPath
+            ?? throw new InvalidOperationException("originalDesktopPath is missing from config.");
+
+        if (!Directory.Exists(original))
+        {
+            throw new DirectoryNotFoundException($"Original Desktop not found: {original}");
+        }
+
+        _knownFolder.SetDesktopPath(original);
+        _shellRefresh.RefreshDesktop(original);
+        _lastDesktopId = null;
+        _lastSwitchAt = DateTimeOffset.Now;
+        _lastMessage = $"Original Desktop restored: {original}";
+        _logger.Info(_lastMessage);
+    }
+
+
+    private void EnsureDeskRealmEnabledForOperation(string operation)
+    {
+        if (!Config.Enabled)
+        {
+            throw new InvalidOperationException($"DeskRealm is disabled. Enable realm switching automation before running: {operation}.");
+        }
+    }
+
+    private (VirtualDesktopInfo Desktop, string RealmPath, string RealmName) GetActiveCurrentRealmOrThrow(string operation)
+    {
+        EnsureIconLayoutPersistenceEnabled();
+        EnsureIconLayoutsNotDisabledForSession();
+
+        var current = _virtualDesktop.GetCurrentVirtualDesktop();
+        var realmPath = ResolveRealmPath(current, createIfMissing: true);
+        var knownDesktop = _knownFolder.GetDesktopPath();
+
+        if (!PathsEqual(knownDesktop, realmPath))
+        {
+            throw new InvalidOperationException(
+                $"Cannot perform operation '{operation}': the active known Desktop is not the current virtual desktop realm. " +
+                $"Expected: {realmPath}. Current: {knownDesktop}. Run Refresh now first.");
+        }
+
+        var key = current.Id.ToString("B");
+        var realmName = Config.Assignments.TryGetValue(key, out var assignment)
+            ? GetAssignmentDisplayName(assignment)
+            : Path.GetFileName(realmPath);
+
+        return (current, realmPath, realmName);
+    }
+
+    private void SaveCurrentIconLayoutBaseline(VirtualDesktopInfo desktop, string realmName, string reason)
+    {
+        if (!ShouldManageIconLayout(desktop.Id, reason))
+        {
+            return;
+        }
+
+        _iconLayouts.Save(desktop.Id, realmName, Config.IconLayoutWorkerTimeoutMs);
+        _logger.Info($"Icon layout baseline saved for lock ({reason}): {realmName} {desktop.Id:B}");
+    }
+
+
+    private static void CreateFolderShortcut(string shortcutPath, string targetPath, string description)
+    {
+        object? shell = null;
+        object? shortcut = null;
+
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell")
+                ?? throw new InvalidOperationException("WScript.Shell unavailable: cannot create a Windows .lnk shortcut.");
+
+            shell = Activator.CreateInstance(shellType)
+                ?? throw new InvalidOperationException("Cannot create WScript.Shell: empty COM instance.");
+
+            shortcut = shellType.InvokeMember(
+                "CreateShortcut",
+                BindingFlags.InvokeMethod,
+                binder: null,
+                target: shell,
+                args: new object[] { shortcutPath })
+                ?? throw new InvalidOperationException($"Cannot create shortcut: {shortcutPath}");
+
+            var shortcutType = shortcut.GetType();
+            shortcutType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
+            shortcutType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
+            shortcutType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { description });
+            shortcutType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { @"%SystemRoot%\System32\imageres.dll,3" });
+            shortcutType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+        }
+        finally
+        {
+            if (shortcut is not null && Marshal.IsComObject(shortcut))
+            {
+                Marshal.FinalReleaseComObject(shortcut);
+            }
+
+            if (shell is not null && Marshal.IsComObject(shell))
+            {
+                Marshal.FinalReleaseComObject(shell);
+            }
+        }
+    }
+
+    private static bool IsPathInsideOrEqual(string candidatePath, string rootPath)
+    {
+        var candidate = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase) || string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public DesktopSwitchStatus GetStatus()
+    {
+        var known = _knownFolder.GetDesktopPath();
+        string name = "—";
+        string guid = "—";
+        string realm = "—";
+        string assignments = "—";
+
+        try
+        {
+            var desktops = _virtualDesktop.GetVirtualDesktops();
+            var current = _virtualDesktop.GetCurrentVirtualDesktop();
+            name = $"{current.Name} #{current.Number}";
+            guid = current.Id.ToString("B");
+            realm = ResolveRealmPath(current, createIfMissing: false);
+            assignments = BuildAssignmentsStatus(desktops);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn($"Status virtual desktop read failed: {ex.Message}");
+        }
+
+        return new DesktopSwitchStatus(
+            name,
+            guid,
+            realm,
+            known,
+            _lastSwitchAt,
+            _lastMessage,
+            assignments);
+    }
+
+    private void EnsureInitialized()
+    {
+        if (_config is null)
+        {
+            Initialize();
+        }
+    }
+
+    private static string ToConfigGuidKey(Guid desktopId)
+    {
+        if (desktopId == Guid.Empty) throw new InvalidOperationException("A Windows virtual-desktop GUID cannot be empty.");
+        return desktopId.ToString("D");
+    }
+
+    private void MigrateConfigV12RealmMetadata()
+    {
+        if (Config.Version >= 12)
+        {
+            return;
+        }
+
+        var desktops = _virtualDesktop.GetVirtualDesktops().OrderBy(desktop => desktop.Number).ToList();
+        if (desktops.Count == 0)
+        {
+            throw new InvalidOperationException("Config v12 migration cannot attach legacy hotkeys because Windows returned no virtual desktops.");
+        }
+
+        var migrated = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var legacy in (Config.LegacyDesktopHotkeys ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)).OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!int.TryParse(legacy.Key, out var number))
+            {
+                _logger.Warn($"Config v12 migration ignored non-numeric legacy desktopHotkeys key: {legacy.Key}.");
+                continue;
+            }
+
+            var target = desktops.FirstOrDefault(desktop => desktop.Number == number);
+            if (target is null)
+            {
+                _logger.Warn($"Config v12 migration could not map legacy hotkey #{number}={legacy.Value}: the Windows desktop does not currently exist.");
+                continue;
+            }
+
+            var normalized = HotkeyParser.Parse(target.Id, legacy.Value).Text;
+            if (migrated.Values.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Config v12 migration found duplicate hotkey '{normalized}'. Resolve the legacy desktopHotkeys manually before DeskRealm can continue.");
+            }
+
+            migrated.Add(ToConfigGuidKey(target.Id), normalized);
+        }
+
+        Config.RealmHotkeys = migrated;
+        Config.LegacyDesktopHotkeys = null;
+        Config.RealmProfiles ??= new Dictionary<string, RealmProfile>(StringComparer.OrdinalIgnoreCase);
+        Config.Version = 12;
+        _configService.Save(Config);
+        _logger.Info($"Config migration v12: {migrated.Count} legacy desktop-number hotkey(s) migrated to Windows virtual-desktop GUID keys. The legacy desktopHotkeys payload was removed after successful binding.");
+    }
+
+    private void MigrateConfigV13RealmStudioMetadata()
+    {
+        Config.RealmWallpapers ??= new Dictionary<string, RealmWallpaper>(StringComparer.OrdinalIgnoreCase);
+        Config.ArchivedRealmProfiles ??= new Dictionary<string, ArchivedRealmProfile>(StringComparer.OrdinalIgnoreCase);
+        if (Config.Version >= 13)
+        {
+            return;
+        }
+
+        // v0.7.0 makes the favorite/default realm the only startup target. Old explicit
+        // startup assignments are preserved by promoting one to the default star.
+        var startup = Config.RealmProfiles.FirstOrDefault(pair => pair.Value.ActivateOnDeskRealmStartup);
+        if (!string.IsNullOrWhiteSpace(startup.Key))
+        {
+            foreach (var profile in Config.RealmProfiles.Values)
+            {
+                profile.IsFavorite = false;
+                profile.ActivateOnDeskRealmStartup = false;
+            }
+            startup.Value.IsFavorite = true;
+            startup.Value.ActivateOnDeskRealmStartup = true;
+        }
+
+        Config.Version = 13;
+        _configService.Save(Config);
+        _logger.Info("Config migration v13: Realm Studio wallpaper metadata, archived-realm reuse records and default-realm startup semantics added. GUID-bound wallpaper/default/hotkey keys remain stable across rename; realm-path lock keys migrate on rename.");
+    }
+
+    private void MigrateConfigV14AdaptiveRecoveryDefaults()
+    {
+        if (Config.Version >= 14)
+        {
+            return;
+        }
+
+        var shellDefaultRaised = false;
+        var stepDefaultRaised = false;
+        if (Config.ShellViewReadyTimeoutMs == 2500)
+        {
+            Config.ShellViewReadyTimeoutMs = 5000;
+            shellDefaultRaised = true;
+        }
+
+        if (Config.DesktopStepConfirmationTimeoutMs == 1800)
+        {
+            Config.DesktopStepConfirmationTimeoutMs = 3000;
+            stepDefaultRaised = true;
+        }
+
+        Config.Version = 14;
+        _configService.Save(Config);
+        _logger.Info(
+            "Config migration v14: adaptive Explorer recovery defaults applied. " +
+            $"shellViewReadyTimeoutMs={(shellDefaultRaised ? "2500 -> 5000" : "custom preserved")}; " +
+            $"desktopStepConfirmationTimeoutMs={(stepDefaultRaised ? "1800 -> 3000" : "custom preserved")}. " +
+            "A bounded Shell readiness timeout now schedules explicit recovery instead of disabling icon persistence for the entire session.");
+    }
+
+    private void MigrateConfigV15RealmRenameApplyMode()
+    {
+        if (Config.Version >= 15)
+        {
+            return;
+        }
+
+        if (!Enum.IsDefined(Config.RealmRenameApplyMode))
+        {
+            Config.RealmRenameApplyMode = RealmRenameApplyMode.Ask;
+        }
+
+        Config.Version = 15;
+        _configService.Save(Config);
+        _logger.Info("Config migration v15: realm-name application policy initialized to Ask. Explorer restart remains explicit.");
+    }
+
+    private void MigrateConfigV16CanonicalRealmModel()
+    {
+        if (Config.Version >= 16)
+        {
+            return;
+        }
+
+        Config.Version = 16;
+        _configService.Save(Config);
+        _logger.Info("Config migration v16: retired legacy realm-name sync and wallpaper switches. The canonical GUID-bound realm model is now active.");
+    }
+
+    private void MigrateConfigV17DirectControlDefaults()
+    {
+        if (Config.Version >= 17)
+        {
+            return;
+        }
+
+        Config.Version = 17;
+        _configService.Save(Config);
+        _logger.Info("Config migration v17: direct Realm Studio controls use one deterministic default-realm invariant and Windows-to-DeskRealm wallpaper reconciliation.");
+    }
+
+    private void MigrateConfigV18StartupVisibility()
+    {
+        if (Config.Version >= 18)
+        {
+            return;
+        }
+
+        // Existing versions always hid Realm Studio after normal startup. Preserve that
+        // established behavior during upgrade; new configurations carry the same default.
+        Config.StartMinimized = true;
+        Config.Version = 18;
+        _configService.Save(Config);
+        _logger.Info("Config migration v18: startup visibility preference initialized to Start minimized (preserving the prior notification-area launch behavior).");
+    }
+
+    private void MigrateConfigV19DeletedDesktopBackupPolicy()
+    {
+        if (Config.Version >= 19)
+        {
+            return;
+        }
+
+        Config.Version = 19;
+        _configService.Save(Config);
+        _logger.Info(
+            "Config migration v19: deleted virtual desktops now receive a verified Documents recovery backup; " +
+            "their active folder, icon layout and archived-reuse record are retired so a new desktop with the same name starts fresh.");
+    }
+
+    private void MigrateConfigV20RealmsRootLocation()
+    {
+        if (Config.Version >= 20)
+        {
+            return;
+        }
+
+        // RealmConfigService has already moved the old built-in Desktop\\DeskRealm
+        // directory and rewritten path-based references before this point. Only now,
+        // after v12-v19 migrations have run, is it safe to advance the schema version.
+        Config.Version = 20;
+        _configService.Save(Config);
+        _logger.Info($"Config migration v20: managed desktop folders now use '{Config.RealmsRoot}'.");
+    }
+
+    private void EnsureSingleDefaultRealm(IReadOnlyList<VirtualDesktopInfo> desktops)
+    {
+        if (desktops.Count == 0)
+        {
+            throw new InvalidOperationException("DeskRealm cannot establish a default realm because Windows returned no virtual desktops.");
+        }
+
+        var ordered = desktops.OrderBy(desktop => desktop.Number).ToList();
+        var configuredDefaults = ordered
+            .Where(desktop => Config.RealmProfiles.TryGetValue(ToConfigGuidKey(desktop.Id), out var profile) && profile.IsFavorite)
+            .ToList();
+
+        VirtualDesktopInfo selected;
+        if (configuredDefaults.Count > 0)
+        {
+            selected = configuredDefaults[0];
+        }
+        else
+        {
+            selected = ordered.FirstOrDefault(desktop => IsNativeDesktopRealm(desktop.Id)) ?? ordered[0];
+        }
+
+        var changed = configuredDefaults.Count != 1 || configuredDefaults[0].Id != selected.Id;
+        foreach (var desktop in ordered)
+        {
+            var key = ToConfigGuidKey(desktop.Id);
+            Config.RealmProfiles.TryGetValue(key, out var existing);
+            var shouldBeDefault = desktop.Id == selected.Id;
+            if (existing is null)
+            {
+                Config.RealmProfiles[key] = new RealmProfile
+                {
+                    IsFavorite = shouldBeDefault,
+                    ActivateOnDeskRealmStartup = shouldBeDefault
+                };
+                changed = true;
+                continue;
+            }
+
+            if (existing.IsFavorite != shouldBeDefault || existing.ActivateOnDeskRealmStartup != shouldBeDefault)
+            {
+                existing.IsFavorite = shouldBeDefault;
+                existing.ActivateOnDeskRealmStartup = shouldBeDefault;
+                changed = true;
+            }
+        }
+
+        if (!changed) return;
+        _configService.Save(Config);
+        _logger.Info($"Default realm invariant reconciled: {selected.Name} {selected.Id:B}. Native Desktop is preferred only when no default was previously selected.");
+    }
+
+    private bool ApplyRealmTargetWithoutSourceSave(
+        VirtualDesktopInfo desktop,
+        string realmPath,
+        string reason)
+    {
+        var operation = Stopwatch.StartNew();
+        var currentKnownDesktop = _knownFolder.GetDesktopPath();
+
+        if (!string.Equals(currentKnownDesktop, realmPath, StringComparison.OrdinalIgnoreCase))
+        {
+            var knownFolderWatch = Stopwatch.StartNew();
+            _knownFolder.SetDesktopPath(realmPath);
+            knownFolderWatch.Stop();
+            _logger.Info(
+                $"[PERF] known-folder switch: reason={reason}, desktop={desktop.Name}, " +
+                $"elapsed={knownFolderWatch.Elapsed.TotalMilliseconds:0.0} ms.");
+        }
+        else
+        {
+            _logger.Info(
+                $"Realm target preparation: Known Folder already points to {realmPath} ({reason}).");
+        }
+
+        _shellRefresh.RefreshDesktop(realmPath);
+        var iconLayoutReady = RestoreIconLayoutForDesktop(desktop, realmPath, reason);
+        operation.Stop();
+        _logger.Info(
+            $"[PERF] realm target preparation complete: reason={reason}, desktop={desktop.Name}, " +
+            $"iconLayoutReady={iconLayoutReady}, elapsed={operation.Elapsed.TotalMilliseconds:0.0} ms.");
+        return iconLayoutReady;
+    }
+
+    private void CommitRealmState(VirtualDesktopInfo desktop)
+    {
+        if (_shellReadinessRetryDesktopId.HasValue && _shellReadinessRetryDesktopId.Value != desktop.Id)
+        {
+            ClearShellReadinessRecovery("Windows committed another realm before the pending Explorer recovery could run.");
+        }
+
+        ApplyWallpaperForCommittedRealm(desktop);
+        _startupRealmRestorePending = false;
+        _lastDesktopId = desktop.Id;
+        _lastSwitchAt = DateTimeOffset.Now;
+    }
+
+    private void ApplyWallpaperForCommittedRealm(VirtualDesktopInfo desktop)
+    {
+        if (!Config.RealmWallpapers.TryGetValue(ToConfigGuidKey(desktop.Id), out var wallpaper)) return;
+        _wallpapers.ApplyForActiveDesktop(desktop.Id, wallpaper);
+    }
+
+    private static Exception? GetTaskFailure(Task task)
+    {
+        if (task.Exception is null)
+        {
+            return null;
+        }
+
+        return task.Exception.Flatten().InnerExceptions.FirstOrDefault();
+    }
+
+    private void SwitchTo(VirtualDesktopInfo desktop, string realmPath, bool force = false)
+    {
+        var operation = Stopwatch.StartNew();
+        var currentKnownDesktop = _knownFolder.GetDesktopPath();
+
+        if (!force && string.Equals(currentKnownDesktop, realmPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_startupRealmRestorePending)
+            {
+                var startupRestoreReady = RestoreIconLayoutForDesktop(
+                    desktop,
+                    realmPath,
+                    "startup-existing-realm");
+
+                _lastDesktopId = desktop.Id;
+                _lastSwitchAt = DateTimeOffset.Now;
+                _startupRealmRestorePending = false;
+                operation.Stop();
+                _lastMessage = IsNativeDesktopRealm(desktop.Id)
+                    ? $"Startup native Desktop detected: Windows manages icon placement for {desktop.Name}."
+                    : startupRestoreReady
+                        ? $"Startup layout reconciled: {desktop.Name} -> {realmPath}"
+                        : IsShellReadinessRecoveryPendingFor(desktop.Id)
+                            ? $"Startup realm detected: Explorer layout recovery is pending for {desktop.Name}."
+                            : $"Startup realm detected, but icon persistence was disabled: {_iconLayoutsDisabledReason}";
+                _logger.Info(_lastMessage);
+                _logger.Info(
+                    $"[PERF] startup existing-realm reconciliation complete: desktop={desktop.Name}, " +
+                    $"elapsed={operation.Elapsed.TotalMilliseconds:0.0} ms.");
+
+                if (!startupRestoreReady && !IsShellReadinessRecoveryPendingFor(desktop.Id))
+                {
+                    throw new InvalidOperationException(
+                        "The startup realm was detected, but its icon layout could not be restored. " +
+                        "Icon layout persistence is disabled for this session. Reason: " + _iconLayoutsDisabledReason);
+                }
+
+                if (!startupRestoreReady)
+                {
+                    _lastMessage = $"Startup realm detected: Explorer layout recovery is pending for {desktop.Name}.";
+                    _logger.Warn(_lastMessage);
+                }
+
+                return;
+            }
+
+            _lastDesktopId = desktop.Id;
+            _lastMessage = $"Already on {desktop.Name} -> {Path.GetFileName(realmPath)}";
+            return;
+        }
+
+        SaveIconLayoutForKnownDesktopIfRealm(currentKnownDesktop);
+        var iconLayoutReady = ApplyRealmTargetWithoutSourceSave(desktop, realmPath, "switch");
+        CommitRealmState(desktop);
+        operation.Stop();
+        _lastMessage = IsNativeDesktopRealm(desktop.Id)
+            ? $"{desktop.Name} -> {realmPath}; native Windows icon placement preserved."
+            : iconLayoutReady
+                ? $"{desktop.Name} -> {realmPath}"
+                : IsShellReadinessRecoveryPendingFor(desktop.Id)
+                    ? $"{desktop.Name} -> {realmPath}; Explorer layout recovery is pending."
+                    : $"{desktop.Name} -> {realmPath}; icon persistence disabled for this session: {_iconLayoutsDisabledReason}";
+        _logger.Info(_lastMessage);
+        _logger.Info(
+            $"[PERF] realm reconciliation complete: desktop={desktop.Name}, elapsed={operation.Elapsed.TotalMilliseconds:0.0} ms.");
+
+        if (!iconLayoutReady && !IsShellReadinessRecoveryPendingFor(desktop.Id))
+        {
+            throw new InvalidOperationException(
+                "The realm switch completed, but icon layout persistence failed and was disabled for this session. " +
+                "Restart DeskRealm after reviewing the log. Reason: " + _iconLayoutsDisabledReason);
+        }
+
+        if (!iconLayoutReady)
+        {
+            _lastMessage = $"{desktop.Name} -> {realmPath}; Explorer layout recovery is pending.";
+            _logger.Warn(_lastMessage);
+        }
+    }
+
+    private string ResolveRealmPath(VirtualDesktopInfo desktop, bool createIfMissing)
+    {
+        var key = desktop.Id.ToString("B");
+        if (!Config.Assignments.TryGetValue(key, out var realmName) || string.IsNullOrWhiteSpace(realmName))
+        {
+            if (!createIfMissing)
+            {
+                return "—";
+            }
+
+            realmName = GetDesiredRealmFolderName(desktop);
+
+            EnsureRealmNameNotAssignedToAnotherDesktop(key, realmName);
+            Config.Assignments[key] = realmName;
+            _configService.Save(Config);
+            _logger.Info($"Realm assignment created: {desktop.Name} {key} -> {realmName}");
+        }
+
+        if (IsAbsoluteRealmAssignment(realmName))
+        {
+            if (!Directory.Exists(realmName))
+            {
+                throw new DirectoryNotFoundException($"External realm missing : {realmName}");
+            }
+
+            return realmName;
+        }
+
+        realmName = SyncAssignedRealmNameWithDesktopName(desktop, realmName, createIfMissing);
+
+        var realmPath = Path.Combine(Config.RealmsRoot!, realmName);
+        if (createIfMissing)
+        {
+            Directory.CreateDirectory(realmPath);
+        }
+
+        if (!Directory.Exists(realmPath))
+        {
+            throw new DirectoryNotFoundException($"Realm missing : {realmPath}");
+        }
+
+        return realmPath;
+    }
+
+    private string SyncAssignedRealmNameWithDesktopName(VirtualDesktopInfo desktop, string currentRealmName, bool createIfMissing)
+    {
+        var key = desktop.Id.ToString("B");
+        var desiredRealmName = GetDesiredRealmFolderName(desktop);
+
+        // Explorer can temporarily omit a desktop Name while rebuilding after a deliberate
+        // restart. Never rename a known realm folder from its established assignment to a
+        // provisional `Desktop N` label; wait for a Registry-confirmed name instead.
+        if (desktop.NameIsFallback)
+        {
+            if (_provisionalDesktopNameSyncWarnings.Add(desktop.Id))
+            {
+                _logger.Warn(
+                    $"Virtual desktop {desktop.Id:B} currently has provisional name '{desktop.Name}'. " +
+                    $"Retaining managed realm assignment '{currentRealmName}' until Explorer republishes confirmed metadata.");
+            }
+
+            return currentRealmName;
+        }
+
+        _provisionalDesktopNameSyncWarnings.Remove(desktop.Id);
+        if (string.Equals(currentRealmName, desiredRealmName, StringComparison.OrdinalIgnoreCase))
+        {
+            return currentRealmName;
+        }
+
+        var liveDesktopIds = _virtualDesktop.GetVirtualDesktops().Select(candidate => candidate.Id).ToHashSet();
+        var duplicateActiveAssignment = Config.Assignments.FirstOrDefault(pair =>
+            !string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase) &&
+            IsAssignmentOwnedByLiveDesktop(pair.Key, liveDesktopIds) &&
+            !IsAbsoluteRealmAssignment(pair.Value) &&
+            string.Equals(pair.Value, desiredRealmName, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(duplicateActiveAssignment.Key))
+        {
+            _logger.Warn($"Windows desktop name '{desktop.Name}' collides with an active realm folder. DeskRealm retains '{currentRealmName}' until you resolve the duplicate explicitly in Realm Studio.");
+            return currentRealmName;
+        }
+
+        var currentPath = Path.Combine(Config.RealmsRoot!, currentRealmName);
+        var desiredPath = Path.Combine(Config.RealmsRoot!, desiredRealmName);
+
+        if (PathsEqual(currentPath, desiredPath))
+        {
+            Config.Assignments[key] = desiredRealmName;
+            _configService.Save(Config);
+            return desiredRealmName;
+        }
+
+        var currentExists = Directory.Exists(currentPath);
+        var desiredExists = Directory.Exists(desiredPath);
+
+        if (currentExists && desiredExists)
+        {
+            throw new InvalidOperationException(
+                "Realm rename conflict. " +
+                $"DeskRealm wanted to rename '{currentPath}' to '{desiredPath}', but the target folder already exists. " +
+                "Rename or merge one of the folders manually, then run Sync names now again.");
+        }
+
+        if (currentExists)
+        {
+            TemporarilyRestoreDesktopIfActiveRealm(currentPath, desiredRealmName);
+            Directory.Move(currentPath, desiredPath);
+            _logger.Info($"Realm folder renamed: {currentPath} -> {desiredPath}");
+        }
+        else if (desiredExists)
+        {
+            _logger.Info($"Realm folder adopted after external rename: {desiredPath}");
+        }
+        else if (createIfMissing)
+        {
+            Directory.CreateDirectory(desiredPath);
+            _logger.Info($"Realm folder created from virtual desktop name: {desiredPath}");
+        }
+        else
+        {
+            return currentRealmName;
+        }
+
+        Config.Assignments[key] = desiredRealmName;
+        _configService.Save(Config);
+        _lastDesktopId = null;
+        _lastMessage = $"Name synchronized: {desktop.Name} -> {desiredRealmName}";
+        return desiredRealmName;
+    }
+
+    private void SyncAllRealmFolderNames(bool createIfMissing, bool reswitchCurrentDesktop)
+    {
+        var desktops = _virtualDesktop.GetVirtualDesktops();
+        foreach (var desktop in desktops)
+        {
+            ResolveRealmPath(desktop, createIfMissing);
+        }
+
+        if (reswitchCurrentDesktop)
+        {
+            var current = _virtualDesktop.GetCurrentVirtualDesktop();
+            var realmPath = ResolveRealmPath(current, createIfMissing: true);
+            SwitchTo(current, realmPath, force: true);
+        }
+
+        _lastMessage = "Realm names synchronized with Win+Tab.";
+        _logger.Info(_lastMessage);
+    }
+
+    private void TemporarilyRestoreDesktopIfActiveRealm(string activeRealmPathCandidate, string desiredRealmName)
+    {
+        var knownDesktopPath = _knownFolder.GetDesktopPath();
+        if (!PathsEqual(knownDesktopPath, activeRealmPathCandidate))
+        {
+            return;
+        }
+
+        var original = Config.OriginalDesktopPath
+            ?? throw new InvalidOperationException("originalDesktopPath is missing from config.");
+
+        if (!Directory.Exists(original))
+        {
+            throw new DirectoryNotFoundException($"Original Desktop not found: {original}");
+        }
+
+        _logger.Info($"Active realm folder rename detected. Temporary Desktop restore before folder rename -> {desiredRealmName}");
+        SaveIconLayoutForKnownDesktopIfRealm(knownDesktopPath);
+        _knownFolder.SetDesktopPath(original);
+        _shellRefresh.RefreshDesktop(original);
+    }
+
+    private void TrackDisplayTopology(string reason)
+    {
+        if (!Config.IconLayoutDisplayTopologyGuardEnabled || !Config.IconLayoutPersistenceEnabled)
+        {
+            return;
+        }
+
+        var topology = DisplayTopologyService.Capture();
+        if (string.IsNullOrWhiteSpace(_lastDisplayTopologyKey))
+        {
+            _lastDisplayTopologyKey = topology.Key;
+            _logger.Info($"Display topology baseline established ({reason}): {topology.Key}.");
+            return;
+        }
+
+        if (string.Equals(_lastDisplayTopologyKey, topology.Key, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _lastDisplayTopologyKey = topology.Key;
+        _displayTopologyRestorePending = true;
+        _lastMessage = "Display topology changed: icon layout restore pending.";
+        _logger.Warn(
+            $"Display topology changed ({reason}): {topology.Key} " +
+            $"({topology.Screens.Count} screen(s), virtual={topology.VirtualBoundsWidth}x{topology.VirtualBoundsHeight}). " +
+            "Icon layout saves are guarded until the current realm is restored through adaptive Shell readiness.");
+    }
+
+    private bool IsDisplayTopologySaveGuardActive(string reason)
+    {
+        if (!Config.IconLayoutDisplayTopologyGuardEnabled || !_displayTopologyRestorePending)
+        {
+            return false;
+        }
+
+        _logger.Info(
+            $"Icon layout {reason} skipped: display topology restore is pending. " +
+            "Restore first to avoid saving Windows-compacted icon positions.");
+        return true;
+    }
+
+    private void RestoreIconLayoutAfterDisplayTopologyChange(VirtualDesktopInfo current, string realmPath)
+    {
+        if (!Config.IconLayoutDisplayTopologyGuardEnabled || !_displayTopologyRestorePending)
+        {
+            return;
+        }
+
+        if (!ShouldManageIconLayout(current.Id, "display-topology-change"))
+        {
+            _displayTopologyRestorePending = false;
+            if (IsShellReadinessRecoveryPendingFor(current.Id))
+            {
+                ClearShellReadinessRecovery("The original Windows Desktop is left under native Explorer icon placement.");
+            }
+
+            return;
+        }
+
+        _logger.Info("Display topology change confirmed. Restoring current realm layout through adaptive Shell readiness.");
+        if (RestoreIconLayoutForDesktop(current, realmPath, "display-topology-change"))
+        {
+            _displayTopologyRestorePending = false;
+            _lastMessage = "Display topology changed: icon layout restored.";
+        }
+        else if (IsShellReadinessRecoveryPendingFor(current.Id))
+        {
+            _lastMessage = "Display topology changed: Explorer is still settling; layout recovery retry is pending.";
+            _logger.Warn(_lastMessage);
+        }
+        else
+        {
+            _displayTopologyRestorePending = false;
+            _lastMessage = "Display topology changed: adaptive icon restore failed; icon persistence is disabled until restart.";
+            throw new InvalidOperationException(
+                "Display topology reconciliation failed. Icon layout persistence is disabled for this session; " +
+                "restart DeskRealm after reviewing the log. Reason: " + _iconLayoutsDisabledReason);
+        }
+    }
+
+    private void SaveIconLayoutForKnownDesktopIfRealm(string knownDesktopPath, string reason = "switch-save")
+    {
+        if (!Config.IconLayoutPersistenceEnabled)
+        {
+            return;
+        }
+
+        if (_iconLayoutsDisabledForSession)
+        {
+            _logger.Warn($"Icon layout {reason} skipped: feature disabled for this session. Reason: {_iconLayoutsDisabledReason}");
+            return;
+        }
+
+        TrackDisplayTopology($"{reason}/save-guard");
+        if (IsDisplayTopologySaveGuardActive(reason))
+        {
+            return;
+        }
+
+        if (!TryFindAssignmentByRealmPath(knownDesktopPath, out var desktopId, out var realmName))
+        {
+            _logger.Info($"Icon layout {reason} skipped: active Desktop is not an assigned DeskRealm realm ({knownDesktopPath}).");
+            return;
+        }
+
+        if (!ShouldManageIconLayout(desktopId, reason))
+        {
+            return;
+        }
+
+        try
+        {
+            if (_virtualDesktop.GetCurrentVirtualDesktop().Id != desktopId)
+            {
+                // Only an already committed, managed source realm may be saved after a native
+                // Windows switch. The worker verifies actual icon membership in that folder.
+                // Keep the original desktop and all locked layouts under the existing strict guard.
+                if (reason == "switch-save" && _lastDesktopId == desktopId &&
+                    !IsNativeDesktopRealm(desktopId) && !IsLayoutOrRealmLocked(desktopId) &&
+                    !string.IsNullOrWhiteSpace(Config.RealmsRoot) &&
+                    IsPathInsideOrEqual(knownDesktopPath, Config.RealmsRoot))
+                {
+                    _iconLayouts.SaveSourceViewIfMatched(desktopId, realmName, knownDesktopPath, Config.IconLayoutWorkerTimeoutMs);
+                    return;
+                }
+                _ = IsKnownDesktopAssignmentCurrentDesktop(desktopId, realmName, reason);
+                return;
+            }
+
+            if (IsLayoutOrRealmLocked(desktopId))
+            {
+                _iconLayouts.SaveLockedMergeNewIcons(desktopId, realmName, Config.IconLayoutWorkerTimeoutMs);
+                _logger.Info($"Icon layout {reason} locked/merge checked: {realmName} {desktopId:B}");
+                return;
+            }
+
+            _iconLayouts.SaveIfChanged(desktopId, realmName, Config.IconLayoutWorkerTimeoutMs);
+            _logger.Info($"Icon layout {reason} checked/saved: {realmName} {desktopId:B}");
+        }
+        catch (Exception ex)
+        {
+            DisableIconLayoutsForSession(reason, ex);
+        }
+    }
+
+    private bool IsKnownDesktopAssignmentCurrentDesktop(Guid assignedDesktopId, string realmName, string reason)
+    {
+        var currentDesktop = _virtualDesktop.GetCurrentVirtualDesktop();
+        if (currentDesktop.Id == assignedDesktopId)
+        {
+            return true;
+        }
+
+        _logger.Info(
+            $"Icon layout {reason} skipped: active known Desktop belongs to realm '{realmName}' {assignedDesktopId:B}, " +
+            $"but current Windows virtual desktop is '{currentDesktop.Name}' {currentDesktop.Id:B}. " +
+            "Skipping save to prevent cross-desktop icon position contamination.");
+        return false;
+    }
+
+    private void EnsureKnownDesktopAssignmentIsCurrentDesktop(Guid assignedDesktopId, string realmName, string reason)
+    {
+        if (IsKnownDesktopAssignmentCurrentDesktop(assignedDesktopId, realmName, reason))
+        {
+            return;
+        }
+
+        var currentDesktop = _virtualDesktop.GetCurrentVirtualDesktop();
+        throw new InvalidOperationException(
+            "Icon layout save refused: the active known Desktop belongs to realm " +
+            $"'{realmName}' {assignedDesktopId:B}, but the current Windows virtual desktop is " +
+            $"'{currentDesktop.Name}' {currentDesktop.Id:B}. " +
+            "Wait until DeskRealm has completed the switch, then use Save icon layout now from the active realm.");
+    }
+
+    private bool RestoreIconLayoutForDesktop(VirtualDesktopInfo desktop, string realmPath, string reason = "auto-restore")
+    {
+        if (!ShouldManageIconLayout(desktop.Id, reason))
+        {
+            _displayTopologyRestorePending = false;
+            if (IsShellReadinessRecoveryPendingFor(desktop.Id))
+            {
+                ClearShellReadinessRecovery("The original Windows Desktop is left under native Explorer icon placement.");
+            }
+
+            return true;
+        }
+
+        if (!Config.IconLayoutPersistenceEnabled)
+        {
+            return true;
+        }
+
+        if (_iconLayoutsDisabledForSession)
+        {
+            _logger.Warn($"Icon layout {reason} skipped: feature disabled for this session. Reason: {_iconLayoutsDisabledReason}");
+            return false;
+        }
+
+        var realmName = Path.GetFileName(realmPath);
+        try
+        {
+            _iconLayouts.RestoreWhenReady(
+                desktop.Id,
+                realmName,
+                realmPath,
+                Config.ShellViewReadyTimeoutMs,
+                Config.IconLayoutRestoreVerificationTimeoutMs,
+                Config.IconLayoutWorkerTimeoutMs);
+            _logger.Info($"Icon layout {reason} restored adaptively: {realmName} {desktop.Id:B}.");
+            _displayTopologyRestorePending = false;
+            if (IsShellReadinessRecoveryPendingFor(desktop.Id))
+            {
+                ClearShellReadinessRecovery("Explorer stabilized during a later target-preparation pass.");
+            }
+            return true;
+        }
+        catch (IconLayoutShellReadinessTimeoutException ex)
+        {
+            ScheduleShellReadinessRecovery(desktop, realmPath, reason, ex);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            DisableIconLayoutsForSession(reason, ex);
+            return false;
+        }
+    }
+
+    private bool IsShellReadinessRecoveryPendingFor(Guid desktopId)
+    {
+        return _shellReadinessRetryDesktopId.HasValue && _shellReadinessRetryDesktopId.Value == desktopId;
+    }
+
+    private bool TryRunScheduledShellReadinessRecovery(VirtualDesktopInfo current, string realmPath)
+    {
+        if (!_shellReadinessRetryDesktopId.HasValue)
+        {
+            return false;
+        }
+
+        if (_shellReadinessRetryDesktopId.Value != current.Id ||
+            !PathsEqual(_shellReadinessRetryRealmPath ?? string.Empty, realmPath))
+        {
+            ClearShellReadinessRecovery("The active realm changed before the pending Explorer recovery ran.");
+            return false;
+        }
+
+        if (!ShouldManageIconLayout(current.Id, "shell-readiness-recovery"))
+        {
+            ClearShellReadinessRecovery("The original Windows Desktop is left under native Explorer icon placement.");
+            return false;
+        }
+
+        if (DateTimeOffset.Now < _shellReadinessRetryNotBefore)
+        {
+            return false;
+        }
+
+        _logger.Warn(
+            $"Running scheduled Explorer readiness recovery {_shellReadinessRetryAttempt}/{MaximumShellReadinessRecoveryAttempts} " +
+            $"for {current.Name} {current.Id:B}.");
+        if (RestoreIconLayoutForDesktop(current, realmPath, $"shell-readiness-retry-{_shellReadinessRetryAttempt}"))
+        {
+            ClearShellReadinessRecovery("Explorer stabilized and the icon layout was restored.");
+            _lastMessage = $"Explorer layout recovery completed: {current.Name}.";
+            _logger.Info(_lastMessage);
+        }
+
+        return true;
+    }
+
+    private void ScheduleShellReadinessRecovery(
+        VirtualDesktopInfo desktop,
+        string realmPath,
+        string operation,
+        IconLayoutShellReadinessTimeoutException exception)
+    {
+        var sameRealm = IsShellReadinessRecoveryPendingFor(desktop.Id) &&
+                        PathsEqual(_shellReadinessRetryRealmPath ?? string.Empty, realmPath);
+        var nextAttempt = sameRealm ? _shellReadinessRetryAttempt + 1 : 1;
+
+        if (nextAttempt > MaximumShellReadinessRecoveryAttempts)
+        {
+            _shellReadinessRetryDesktopId = desktop.Id;
+            _shellReadinessRetryRealmPath = realmPath;
+            _shellReadinessRetryAttempt = MaximumShellReadinessRecoveryAttempts;
+            _shellReadinessRetryNotBefore = DateTimeOffset.MaxValue;
+            _lastMessage =
+                $"Explorer layout recovery exhausted its bounded retry budget for {desktop.Name}. " +
+                "The realm remains active; use Refresh after Explorer settles. No layout persistence was disabled.";
+            _logger.Warn(_lastMessage + " Last readiness diagnostic: " + exception.Message);
+            return;
+        }
+
+        var delay = TimeSpan.FromMilliseconds(nextAttempt switch
+        {
+            1 => 750,
+            2 => 1500,
+            _ => 2500
+        });
+
+        _shellReadinessRetryDesktopId = desktop.Id;
+        _shellReadinessRetryRealmPath = realmPath;
+        _shellReadinessRetryAttempt = nextAttempt;
+        _shellReadinessRetryNotBefore = DateTimeOffset.Now.Add(delay);
+        _lastMessage =
+            $"Explorer is still settling {desktop.Name}; icon layout recovery retry {nextAttempt}/{MaximumShellReadinessRecoveryAttempts} " +
+            $"is scheduled in {delay.TotalMilliseconds:0} ms.";
+        _logger.Warn(
+            $"Icon layout {operation} reached its bounded Explorer readiness timeout. " +
+            $"{_lastMessage} Diagnostic: {exception.Message}");
+        IconLayoutRecoveryScheduled?.Invoke(delay);
+    }
+
+    private void ClearShellReadinessRecovery(string reason)
+    {
+        if (!_shellReadinessRetryDesktopId.HasValue)
+        {
+            return;
+        }
+
+        _logger.Info(
+            $"Explorer readiness recovery cleared for {_shellReadinessRetryDesktopId.Value:B}. Reason: {reason}");
+        _shellReadinessRetryDesktopId = null;
+        _shellReadinessRetryRealmPath = null;
+        _shellReadinessRetryNotBefore = DateTimeOffset.MinValue;
+        _shellReadinessRetryAttempt = 0;
+    }
+
+    private void DisableIconLayoutsForSession(string operation, Exception ex)
+    {
+        _iconLayoutsDisabledForSession = true;
+        _iconLayoutsDisabledReason = $"{operation}: {ex.Message}";
+        _lastMessage = "Icon persistence disabled for this session: " + _iconLayoutsDisabledReason;
+        _logger.Error("Icon layout persistence failed. DeskRealm disables icon layout persistence for the current session, but keeps desktop switching alive.", ex);
+    }
+
+    private bool TryFindAssignmentByRealmPath(string path, out Guid desktopId, out string realmName)
+    {
+        foreach (var assignment in Config.Assignments)
+        {
+            var candidatePath = ResolveAssignmentToPath(assignment.Value);
+            if (!PathsEqual(path, candidatePath))
+            {
+                continue;
+            }
+
+            if (!Guid.TryParse(assignment.Key, out desktopId))
+            {
+                throw new InvalidOperationException($"Invalid assignment GUID in config: {assignment.Key}");
+            }
+
+            realmName = GetAssignmentDisplayName(assignment.Value);
+            return true;
+        }
+
+        desktopId = Guid.Empty;
+        realmName = string.Empty;
+        return false;
+    }
+
+    private string ResolveAssignmentToPath(string assignment)
+    {
+        return IsAbsoluteRealmAssignment(assignment)
+            ? assignment
+            : Path.Combine(Config.RealmsRoot!, assignment);
+    }
+
+    private static bool IsAbsoluteRealmAssignment(string assignment)
+    {
+        return !string.IsNullOrWhiteSpace(assignment) && Path.IsPathFullyQualified(assignment);
+    }
+
+    private bool IsOriginalNativeDesktopAssignment(string assignment)
+    {
+        return IconLayoutManagementPolicy.IsNativeDesktopPath(assignment, Config.OriginalDesktopPath);
+    }
+
+    private bool ShouldManageIconLayout(Guid desktopId, string operation)
+    {
+        if (!IsNativeDesktopRealm(desktopId))
+        {
+            return true;
+        }
+
+        _lastMessage =
+            $"Icon layout {operation} skipped: the original Windows Desktop is managed by Windows. " +
+            "DeskRealm leaves its icon positions untouched.";
+        _logger.Info(_lastMessage);
+        return false;
+    }
+
+    private string GetAssignmentDisplayName(string assignment)
+    {
+        if (!IsAbsoluteRealmAssignment(assignment))
+        {
+            return assignment;
+        }
+
+        var original = Config.OriginalDesktopPath;
+        if (!string.IsNullOrWhiteSpace(original) && PathsEqual(assignment, original))
+        {
+            return "OriginalDesktop";
+        }
+
+        return Path.GetFileName(assignment.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+    }
+
+    private void EnsureOriginalDesktopNotAssignedToAnotherDesktop(Guid currentDesktopId, string originalDesktop)
+    {
+        var currentKey = currentDesktopId.ToString("B");
+        foreach (var assignment in Config.Assignments)
+        {
+            if (string.Equals(assignment.Key, currentKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (IsAbsoluteRealmAssignment(assignment.Value) && PathsEqual(assignment.Value, originalDesktop))
+            {
+                throw new InvalidOperationException(
+                    "Initial Desktop import refused: the original Desktop is already associated with another virtual desktop. " +
+                    $"Existing assignment: {assignment.Key} -> {assignment.Value}.");
+            }
+        }
+    }
+
+    private bool IsLayoutLocked(Guid desktopId)
+    {
+        return Config.LockedIconLayouts.TryGetValue(desktopId.ToString("B"), out var locked) && locked;
+    }
+
+    private bool IsRealmLocked(Guid desktopId)
+    {
+        if (Config.LockedRealms.TryGetValue(desktopId.ToString("B"), out var legacyLocked) && legacyLocked)
+        {
+            return true;
+        }
+
+        if (!TryBuildRealmLockKey(desktopId, out var realmKey))
+        {
+            return false;
+        }
+
+        return Config.LockedRealms.TryGetValue(realmKey, out var locked) && locked;
+    }
+
+    private bool IsLayoutOrRealmLocked(Guid desktopId)
+    {
+        return IsLayoutLocked(desktopId) || IsCurrentVariantLocked(desktopId) || IsRealmLocked(desktopId);
+    }
+
+    private bool IsCurrentVariantLocked(Guid desktopId)
+    {
+        var topology = DisplayTopologyService.Capture();
+        return IsVariantLocked(BuildVariantLockKey(desktopId, topology.Key));
+    }
+
+    private bool IsVariantLocked(string variantKey)
+    {
+        return Config.LockedIconLayoutVariants.TryGetValue(variantKey, out var locked) && locked;
+    }
+
+    private static string BuildVariantLockKey(Guid desktopId, string displayTopologyKey)
+    {
+        if (string.IsNullOrWhiteSpace(displayTopologyKey))
+        {
+            throw new InvalidOperationException("Cannot build icon layout variant lock key: display topology key is empty.");
+        }
+
+        return desktopId.ToString("B") + "|" + displayTopologyKey.Trim();
+    }
+
+    private VirtualDesktopInfo FindVirtualDesktopOrThrow(Guid desktopId)
+    {
+        return _virtualDesktop.GetVirtualDesktops().FirstOrDefault(d => d.Id == desktopId)
+            ?? throw new InvalidOperationException($"Virtual desktop not found: {desktopId:B}.");
+    }
+
+    private bool TryBuildRealmLockKey(Guid desktopId, out string realmKey)
+    {
+        var key = desktopId.ToString("B");
+        if (!Config.Assignments.TryGetValue(key, out var assignment) || string.IsNullOrWhiteSpace(assignment))
+        {
+            realmKey = string.Empty;
+            return false;
+        }
+
+        realmKey = BuildRealmLockKey(ResolveAssignmentToPath(assignment));
+        return true;
+    }
+
+    private static string BuildRealmLockKey(string realmPath)
+    {
+        return Path.GetFullPath(realmPath.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+    }
+
+    private void RemoveLegacyRealmLockGuidsForRealm(string realmKey)
+    {
+        var matchingDesktopIds = Config.Assignments
+            .Where(a => string.Equals(BuildRealmLockKey(ResolveAssignmentToPath(a.Value)), realmKey, StringComparison.OrdinalIgnoreCase))
+            .Select(a => a.Key)
+            .ToList();
+
+        foreach (var matchingDesktopId in matchingDesktopIds)
+        {
+            Config.LockedRealms.Remove(matchingDesktopId);
+        }
+    }
+
+    private void MoveRealmLockPathKey(string oldRealmPath, string newRealmPath)
+    {
+        var oldKey = BuildRealmLockKey(oldRealmPath);
+        if (!Config.LockedRealms.TryGetValue(oldKey, out var locked) || !locked) return;
+        Config.LockedRealms.Remove(oldKey);
+        Config.LockedRealms[BuildRealmLockKey(newRealmPath)] = true;
+        _logger.Info($"Realm lock key migrated after rename: '{oldKey}' -> '{BuildRealmLockKey(newRealmPath)}'.");
+    }
+
+    /// <summary>
+    /// Detects Windows virtual desktops deleted outside DeskRealm and retires their
+    /// active folder/layout after a verified recovery copy has been saved to Documents.
+    /// This runs during startup and every reconciliation tick, before a new desktop can
+    /// claim a same-named folder.
+    /// </summary>
+    private void RetireStaleRealmMetadata(IReadOnlyList<VirtualDesktopInfo> liveDesktops)
+    {
+        var liveDesktopIds = liveDesktops.Select(desktop => desktop.Id).ToHashSet();
+        var staleDesktopIds = Config.Assignments.Keys
+            .Select(key => Guid.TryParse(key, out var desktopId) ? desktopId : Guid.Empty)
+            .Where(desktopId => desktopId != Guid.Empty && !liveDesktopIds.Contains(desktopId))
+            .Distinct()
+            .ToList();
+
+        foreach (var staleDesktopId in staleDesktopIds)
+        {
+            var assignmentKey = staleDesktopId.ToString("B");
+            if (!Config.Assignments.TryGetValue(assignmentKey, out var assignment) ||
+                string.IsNullOrWhiteSpace(assignment))
+            {
+                continue;
+            }
+
+            var archivedName = GetAssignmentDisplayName(assignment);
+            var deleted = new VirtualDesktopInfo(staleDesktopId, archivedName, Number: 0);
+            Config.RealmWallpapers.TryGetValue(ToConfigGuidKey(staleDesktopId), out var wallpaper);
+            var oldRealmPath = ResolveAssignmentToPath(assignment);
+            var backupPath = CreateDeletedRealmBackup(
+                deleted,
+                oldRealmPath,
+                wallpaper,
+                liveDesktops,
+                includeLiveAliasFolder: true);
+
+            CompleteDeletedRealmRetirement(
+                deleted,
+                oldRealmPath,
+                backupPath,
+                liveDesktops,
+                allowSingleLiveAlias: true);
+            RemoveDeletedRealmMetadata(deleted, oldRealmPath);
+
+            _logger.Warn(
+                $"Retired stale Windows virtual desktop {staleDesktopId:B} ('{archivedName}'). " +
+                (backupPath is null
+                    ? "No folder/layout/wallpaper data required a recovery copy."
+                    : $"Recovery copy: {backupPath}"));
+        }
+
+        RetireLegacyArchivedRealmProfiles(liveDesktops);
+    }
+
+    private string? CreateDeletedRealmBackup(
+        VirtualDesktopInfo deleted,
+        string oldRealmPath,
+        RealmWallpaper? wallpaper,
+        IReadOnlyList<VirtualDesktopInfo> liveDesktops,
+        bool includeLiveAliasFolder)
+    {
+        var liveAliases = CountLiveAssignmentsForRealmPath(oldRealmPath, liveDesktops, deleted.Id);
+        // The original Windows Desktop is user-owned data, not a disposable realm.
+        // Keep it out of deleted-desktop folder backups even if its virtual desktop is removed.
+        var includeFolder = !IconLayoutManagementPolicy.IsNativeDesktopPath(
+                oldRealmPath,
+                Config.OriginalDesktopPath) &&
+            Directory.Exists(oldRealmPath) &&
+            (liveAliases == 0 || includeLiveAliasFolder);
+        var documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var layoutPath = IconLayoutPersistenceService.GetLayoutPathForDesktop(deleted.Id);
+
+        return DeletedRealmBackupService.CreateBackup(
+            documentsPath,
+            deleted.Id,
+            deleted.Name,
+            oldRealmPath,
+            layoutPath,
+            wallpaper?.ManagedPath,
+            includeFolder);
+    }
+
+    private void CompleteDeletedRealmRetirement(
+        VirtualDesktopInfo deleted,
+        string oldRealmPath,
+        string? backupPath,
+        IReadOnlyList<VirtualDesktopInfo> liveDesktops,
+        bool allowSingleLiveAlias)
+    {
+        var liveAliases = CountLiveAssignmentsForRealmPath(oldRealmPath, liveDesktops, deleted.Id);
+        var retireFolder = IsManagedRealmPath(oldRealmPath) &&
+            (liveAliases == 0 || (allowSingleLiveAlias && liveAliases == 1));
+
+        if (retireFolder)
+        {
+            DetachKnownFolderFromRetiredRealm(oldRealmPath);
+        }
+        else if (liveAliases > 1)
+        {
+            _logger.Warn(
+                $"The retired desktop folder '{oldRealmPath}' is still assigned to {liveAliases} live desktops. " +
+                "Its folder was preserved to avoid removing data from those active desktops; its deleted GUID's layout is still retired.");
+        }
+
+        var layoutPath = IconLayoutPersistenceService.GetLayoutPathForDesktop(deleted.Id);
+        DeletedRealmBackupService.CompleteBackup(
+            backupPath,
+            oldRealmPath,
+            layoutPath,
+            retireFolder);
+    }
+
+    private void RemoveDeletedRealmMetadata(VirtualDesktopInfo deleted, string oldRealmPath)
+    {
+        var assignmentKey = deleted.Id.ToString("B");
+        Config.Assignments.Remove(assignmentKey);
+        Config.RealmProfiles.Remove(ToConfigGuidKey(deleted.Id));
+        Config.RealmHotkeys.Remove(ToConfigGuidKey(deleted.Id));
+        Config.RealmWallpapers.Remove(ToConfigGuidKey(deleted.Id));
+        Config.LockedIconLayouts.Remove(deleted.Id.ToString("B"));
+        Config.LockedIconLayouts.Remove(deleted.Id.ToString("D"));
+
+        foreach (var key in Config.LockedIconLayoutVariants.Keys
+            .Where(key =>
+                key.StartsWith(deleted.Id.ToString("B") + "|", StringComparison.OrdinalIgnoreCase) ||
+                key.StartsWith(deleted.Id.ToString("D") + "|", StringComparison.OrdinalIgnoreCase))
+            .ToList())
+        {
+            Config.LockedIconLayoutVariants.Remove(key);
+        }
+
+        foreach (var archiveKey in Config.ArchivedRealmProfiles
+            .Where(pair => Guid.TryParse(pair.Value.SourceDesktopId, out var sourceId) && sourceId == deleted.Id)
+            .Select(pair => pair.Key)
+            .ToList())
+        {
+            Config.ArchivedRealmProfiles.Remove(archiveKey);
+        }
+
+        if (!string.IsNullOrWhiteSpace(oldRealmPath))
+        {
+            var lockKey = BuildRealmLockKey(oldRealmPath);
+            var stillUsed = Config.Assignments.Values.Any(value =>
+                string.Equals(
+                    BuildRealmLockKey(ResolveAssignmentToPath(value)),
+                    lockKey,
+                    StringComparison.OrdinalIgnoreCase));
+            if (!stillUsed)
+            {
+                Config.LockedRealms.Remove(lockKey);
+            }
+        }
+
+        IconLayoutPersistenceService.DeleteLayoutForDesktop(deleted.Id);
+        _configService.Save(Config);
+        _logger.Info(
+            $"Deleted realm metadata and active icon layout retired for {deleted.Name} {deleted.Id:B}. " +
+            "A new desktop with the same name will start with a fresh folder and layout.");
+    }
+
+    private void RetireLegacyArchivedRealmProfiles(IReadOnlyList<VirtualDesktopInfo> liveDesktops)
+    {
+        if (Config.ArchivedRealmProfiles.Count == 0)
+        {
+            return;
+        }
+
+        var liveIds = liveDesktops.Select(desktop => desktop.Id).ToHashSet();
+        var changed = false;
+
+        foreach (var pair in Config.ArchivedRealmProfiles.ToList())
+        {
+            var archived = pair.Value;
+            if (archived is null)
+            {
+                Config.ArchivedRealmProfiles.Remove(pair.Key);
+                changed = true;
+                continue;
+            }
+
+            var sourceId = Guid.TryParse(archived.SourceDesktopId, out var parsedId)
+                ? parsedId
+                : Guid.Empty;
+
+            // A stale archive record must never point at a currently-live desktop's data.
+            if (sourceId != Guid.Empty && liveIds.Contains(sourceId))
+            {
+                Config.ArchivedRealmProfiles.Remove(pair.Key);
+                changed = true;
+                continue;
+            }
+
+            var assignment = archived.RealmAssignment;
+            var oldRealmPath = !string.IsNullOrWhiteSpace(assignment)
+                ? ResolveAssignmentToPath(assignment)
+                : Path.Combine(Config.RealmsRoot!, pair.Key);
+            var liveAliases = CountLiveAssignmentsForRealmPath(oldRealmPath, liveDesktops, sourceId);
+            var includeFolder = !IconLayoutManagementPolicy.IsNativeDesktopPath(
+                    oldRealmPath,
+                    Config.OriginalDesktopPath) &&
+                liveAliases == 0 &&
+                Directory.Exists(oldRealmPath);
+            var layoutPath = sourceId == Guid.Empty
+                ? null
+                : IconLayoutPersistenceService.GetLayoutPathForDesktop(sourceId);
+            var documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var backupPath = DeletedRealmBackupService.CreateBackup(
+                documentsPath,
+                sourceId,
+                string.IsNullOrWhiteSpace(archived.DesktopName) ? pair.Key : archived.DesktopName,
+                oldRealmPath,
+                layoutPath,
+                archived.Wallpaper?.ManagedPath,
+                includeFolder);
+            var retireFolder = liveAliases == 0 && IsManagedRealmPath(oldRealmPath);
+
+            if (retireFolder)
+            {
+                DetachKnownFolderFromRetiredRealm(oldRealmPath);
+            }
+
+            DeletedRealmBackupService.CompleteBackup(
+                backupPath,
+                oldRealmPath,
+                layoutPath,
+                retireFolder);
+
+            Config.ArchivedRealmProfiles.Remove(pair.Key);
+            changed = true;
+            _logger.Info(
+                $"Legacy archived realm '{pair.Key}' retired. " +
+                (backupPath is null
+                    ? "No recovery files were present."
+                    : $"Recovery copy: {backupPath}"));
+        }
+
+        if (changed)
+        {
+            _configService.Save(Config);
+        }
+    }
+
+    private int CountLiveAssignmentsForRealmPath(
+        string realmPath,
+        IReadOnlyList<VirtualDesktopInfo> liveDesktops,
+        Guid excludedDesktopId)
+    {
+        if (string.IsNullOrWhiteSpace(realmPath))
+        {
+            return 0;
+        }
+
+        var liveIds = liveDesktops.Select(desktop => desktop.Id).ToHashSet();
+        var count = 0;
+
+        foreach (var pair in Config.Assignments)
+        {
+            if (!Guid.TryParse(pair.Key, out var desktopId) ||
+                desktopId == excludedDesktopId ||
+                !liveIds.Contains(desktopId) ||
+                string.IsNullOrWhiteSpace(pair.Value))
+            {
+                continue;
+            }
+
+            var assignedPath = ResolveAssignmentToPath(pair.Value);
+            if (PathsEqual(assignedPath, realmPath))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private bool IsManagedRealmPath(string realmPath)
+    {
+        return IconLayoutManagementPolicy.IsManagedRealmPath(
+            realmPath,
+            Config.RealmsRoot,
+            Config.OriginalDesktopPath);
+    }
+
+    private void DetachKnownFolderFromRetiredRealm(string oldRealmPath)
+    {
+        if (!PathsEqual(_knownFolder.GetDesktopPath(), oldRealmPath))
+        {
+            return;
+        }
+
+        var original = Config.OriginalDesktopPath;
+        if (string.IsNullOrWhiteSpace(original) || !Directory.Exists(original))
+        {
+            throw new InvalidOperationException(
+                $"DeskRealm cannot retire '{oldRealmPath}' because the original Windows Desktop path is unavailable. " +
+                "The original folder and its recovery copy were left untouched.");
+        }
+
+        _knownFolder.SetDesktopPath(original);
+        _shellRefresh.RefreshDesktop(original);
+        _logger.Info(
+            $"Detached the Windows Desktop Known Folder from retired realm '{oldRealmPath}' before folder cleanup.");
+    }
+
+    private void EnsureIconLayoutPersistenceEnabled()
+    {
+        if (!Config.IconLayoutPersistenceEnabled)
+        {
+            throw new InvalidOperationException("Icon layout persistence is disabled in config.");
+        }
+    }
+
+    private void EnsureIconLayoutsNotDisabledForSession()
+    {
+        if (_iconLayoutsDisabledForSession)
+        {
+            throw new InvalidOperationException(
+                "Icon layout persistence has been disabled for this session after a worker error. " +
+                "Restart DeskRealm after fixing the issue to try again. Last error: " + _iconLayoutsDisabledReason);
+        }
+    }
+
+    private string GetDesiredRealmFolderName(VirtualDesktopInfo desktop)
+    {
+        return RealmFolderNameSanitizer.FromVirtualDesktopName(desktop.Name, Config.RealmNameMaxLength);
+    }
+
+    private void EnsureRealmNameNotAssignedToAnotherDesktop(string currentKey, string realmName)
+    {
+        var liveDesktopIds = _virtualDesktop.GetVirtualDesktops().Select(desktop => desktop.Id).ToHashSet();
+        var existing = Config.Assignments.FirstOrDefault(pair =>
+            !string.Equals(pair.Key, currentKey, StringComparison.OrdinalIgnoreCase) &&
+            IsAssignmentOwnedByLiveDesktop(pair.Key, liveDesktopIds) &&
+            !IsAbsoluteRealmAssignment(pair.Value) &&
+            string.Equals(pair.Value, realmName, StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(existing.Key))
+        {
+            throw new InvalidOperationException(
+                $"Realm name already assigned: '{realmName}' is already linked to virtual desktop {existing.Key}. " +
+                "DeskRealm does not resolve duplicates silently. Rename one of the desktops in Win+Tab.");
+        }
+    }
+
+    private static bool IsAssignmentOwnedByLiveDesktop(string assignmentKey, IReadOnlySet<Guid> liveDesktopIds)
+    {
+        return Guid.TryParse(assignmentKey, out var assignmentDesktopId) && liveDesktopIds.Contains(assignmentDesktopId);
+    }
+
+    private string BuildAssignmentsStatus(IReadOnlyList<VirtualDesktopInfo> desktops)
+    {
+        if (desktops.Count == 0)
+        {
+            return "—";
+        }
+
+        return string.Join(Environment.NewLine, desktops.Select(desktop =>
+        {
+            var key = desktop.Id.ToString("B");
+            var rawAssignment = Config.Assignments.TryGetValue(key, out var assignment) ? assignment : "—";
+            var realmName = rawAssignment == "—" ? rawAssignment : GetAssignmentDisplayName(rawAssignment);
+            var desiredName = GetDesiredRealmFolderName(desktop);
+            var assignmentKind = rawAssignment != "—" && IsAbsoluteRealmAssignment(rawAssignment) ? "external-path" : "managed-folder";
+            return $"  #{desktop.Number} {desktop.Name} {key} -> {realmName} ({assignmentKind}, desired: {desiredName})";
+        }));
+    }
+
+    private static bool ContainsOneDriveSegment(string path)
+    {
+        return path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .Any(segment => segment.Contains("OneDrive", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool PathsEqual(string left, string right)
+    {
+        return string.Equals(
+            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+internal sealed record IconLayoutRealmSnapshot(
+    string RealmPath,
+    bool IsLocked,
+    IReadOnlyList<IconLayoutEntrySnapshot> Layouts);
+
+internal sealed record IconLayoutEntrySnapshot(
+    Guid DesktopId,
+    bool IsLayoutLocked,
+    bool EffectiveLocked,
+    bool HasSavedLayout,
+    IReadOnlyList<IconLayoutVariantSnapshot> Variants);
+
+internal sealed record IconLayoutVariantSnapshot(
+    string DisplayTopologyKey,
+    string Summary,
+    DateTimeOffset? SavedAt,
+    int IconCount,
+    bool IsCurrentTopology,
+    bool IsVariantLocked,
+    bool EffectiveLocked,
+    bool HasSavedLayout,
+    bool IsLockedByRealm,
+    bool IsLockedByCurrentLayout);
+
+internal sealed class IconLayoutRealmBuilder
+{
+    public IconLayoutRealmBuilder(string realmPath, int firstDesktopNumber)
+    {
+        RealmPath = realmPath;
+        FirstDesktopNumber = firstDesktopNumber;
+    }
+
+    public string RealmPath { get; }
+    public int FirstDesktopNumber { get; }
+    public List<IconLayoutEntrySnapshot> Layouts { get; } = [];
+}

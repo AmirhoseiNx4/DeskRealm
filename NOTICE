@@ -13,5 +13,3 @@ If DeskRealm inspires your own project without copying source code, attribution 
 Fork-specific attribution:
 This repository is an independently maintained derivative of DeskRealm. The original project and original source portions remain credited to Ayahua. Multi-monitor identity, per-monitor layout persistence, regression tests, and installer/uninstaller changes introduced in this fork are maintained by AmirhoseiNx4.
 This fork is not an official upstream release and is not published on behalf of Ayahua.
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

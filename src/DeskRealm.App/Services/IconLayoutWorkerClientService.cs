@@ -292,6 +292,3 @@ internal sealed class IconLayoutShellReadinessTimeoutException : TimeoutExceptio
     {
     }
 }
-
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

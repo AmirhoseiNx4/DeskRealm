@@ -449,5 +449,3 @@ static DisplayTopologySnapshot Topology(params DisplayScreenInfo[] screens)
         VirtualBoundsWidth = screens.Max(screen => screen.BoundsX + screen.BoundsWidth) - screens.Min(screen => screen.BoundsX),
         VirtualBoundsHeight = screens.Max(screen => screen.BoundsY + screen.BoundsHeight) - screens.Min(screen => screen.BoundsY)
     };
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

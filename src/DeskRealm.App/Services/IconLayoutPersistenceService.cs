@@ -998,5 +998,100 @@ internal sealed class IconLayoutPersistenceService
            left.ScalePercent == right.ScalePercent &&
            string.Equals(left.Orientation, right.Orientation, StringComparison.OrdinalIgnoreCase);
 
+    private static List<DesktopIconPosition> EnrichIconsWithDisplayTopology(
+        IEnumerable<DesktopIconPosition> icons,
+        DisplayTopologySnapshot topology,
+        out List<DesktopIconPosition> unmapped)
+        => MonitorLayoutMapper.EnrichWithMonitorInfo(icons, topology, out unmapped);
 
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
+    private static List<DesktopIconPosition> AdaptIconsToCurrentTopology(
+        IReadOnlyList<DesktopIconPosition> icons,
+        DisplayTopologySnapshot? sourceTopology,
+        DisplayTopologySnapshot currentTopology,
+        out List<DesktopIconPosition> unavailable)
+        => MonitorLayoutMapper.MapToConnectedMonitors(icons, sourceTopology, currentTopology, out unavailable);
+
+    private static HashSet<string> BuildIconIdentitySet(IEnumerable<DesktopIconPosition> icons)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var icon in icons)
+        {
+            foreach (var key in EnumerateIconIdentityKeys(icon))
+            {
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    private static bool IconMatchesExisting(DesktopIconPosition icon, HashSet<string> existingIdentityKeys)
+    {
+        return EnumerateIconIdentityKeys(icon).Any(existingIdentityKeys.Contains);
+    }
+
+    private static IEnumerable<string> EnumerateIconIdentityKeys(DesktopIconPosition icon)
+    {
+        if (!string.IsNullOrWhiteSpace(icon.ItemKey))
+        {
+            yield return "item:" + icon.ItemKey.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(icon.ShellParsingName))
+        {
+            yield return "parsing:" + icon.ShellParsingName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(icon.ShellDisplayName))
+        {
+            yield return "shell-display:" + icon.ShellDisplayName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(icon.DisplayName))
+        {
+            yield return "display:" + icon.DisplayName.Trim();
+        }
+
+        foreach (var identity in icon.IdentityKeys.Where(k => !string.IsNullOrWhiteSpace(k)))
+        {
+            yield return "identity:" + identity.Trim();
+        }
+    }
+
+    private static string LayoutFingerprint(IEnumerable<DesktopIconPosition> icons)
+    {
+        var builder = new StringBuilder();
+        foreach (var icon in icons
+                     .Where(i => !string.IsNullOrWhiteSpace(i.ItemKey))
+                     .OrderBy(i => i.ItemKey, StringComparer.OrdinalIgnoreCase))
+        {
+            builder.Append(icon.ItemKey).Append('|').Append(icon.X).Append('|').Append(icon.Y).Append('\n');
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(builder.ToString());
+        return Convert.ToHexString(SHA256.HashData(bytes));
+    }
+
+    private sealed record PreservedVariantFingerprint(string TopologyKey, string ContentFingerprint);
+
+    private readonly record struct SelectedIconVariant(string MatchKind, List<DesktopIconPosition> Icons, DisplayTopologySnapshot? SourceTopology);
+}
+
+internal sealed record IconLayoutVariantFileSnapshot(
+    string DisplayTopologyKey,
+    DateTimeOffset SavedAt,
+    int IconCount,
+    string Summary);
+
+
+/// <summary>
+/// A bounded automatic restore waited for Explorer to expose a stable, exact target-realm view
+/// but reached its configured upper bound. This is a visible transient readiness result, not
+/// evidence that the worker, layout file or Desktop mapping is corrupt.
+/// </summary>
+internal sealed class ShellViewReadinessTimeoutException : TimeoutException
+{
+    public ShellViewReadinessTimeoutException(string message) : base(message)
+    {
+    }
+}

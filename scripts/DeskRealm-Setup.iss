@@ -73,5 +73,3 @@ begin
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DeskRealm', StartupCommand) then
     Result := Pos(Lowercase(ExpandConstant('{app}\DeskRealm.App.exe')), Lowercase(StartupCommand)) > 0;
 end;
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

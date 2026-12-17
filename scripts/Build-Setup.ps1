@@ -106,5 +106,3 @@ if ($ManifestLine -notmatch [regex]::Escape($VerifiedHash)) {
 Write-Host "DeskRealm $Version Setup created: $SetupExe" -ForegroundColor Green
 Write-Host "Installer size: $($SetupInfo.Length) bytes"
 Write-Host "SHA-256: $Hash"
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

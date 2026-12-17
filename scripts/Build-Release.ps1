@@ -80,5 +80,3 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Restore-Desktop.ps1') -Destinat
 
 Write-Host "DeskRealm release build completed: $Dist" -ForegroundColor Green
 Write-Host "Application size: $($ApplicationInfo.Length) bytes"
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

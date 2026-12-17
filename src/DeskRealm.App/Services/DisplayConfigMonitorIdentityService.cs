@@ -301,5 +301,3 @@ internal static class DisplayConfigMonitorIdentityService
 }
 
 internal sealed record DisplayMonitorIdentity(string Identity, string FriendlyName);
-
-[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
