@@ -40,6 +40,9 @@ jobs:
               throw "Tag version $version does not match VERSION.txt $baseVersion."
             }
           }
+          elseif ($env:GITHUB_HEAD_REF -like 'release/v*') {
+            $version = $env:GITHUB_HEAD_REF.Substring('release/'.Length).TrimStart('v')
+          }
           elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') {
             $version = $env:GITHUB_REF_NAME.Substring('release/'.Length).TrimStart('v')
           }
@@ -50,10 +53,10 @@ jobs:
           Write-Host "DeskRealm artifact version: $version"
 
       - name: Validate tagged release metadata
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v') || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v'))
         shell: pwsh
         run: |
-          $tagVersion = if ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } else { $env:GITHUB_REF_NAME.TrimStart('v') }
+          $tagVersion = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF.Substring('release/v'.Length) } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } else { $env:GITHUB_REF_NAME.TrimStart('v') }
           $releaseNotes = "docs/release-notes/v$tagVersion.md"
           $releaseControl = "docs/validation/v$tagVersion-release-control.md"
           if (-not (Test-Path -LiteralPath $releaseNotes)) {
@@ -147,7 +150,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = if ($env:GITHUB_REF -like 'refs/heads/release/v*') {
+          $tag = if ($env:GITHUB_HEAD_REF -like 'release/v*') {
+            $env:GITHUB_HEAD_REF.Substring('release/'.Length)
+          } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') {
             $env:GITHUB_REF_NAME.Substring('release/'.Length)
           } else {
             $env:GITHUB_REF_NAME
@@ -159,6 +164,7 @@ jobs:
             exit 0
           }
 
-          gh release create $tag --target $env:GITHUB_SHA artifacts/release/DeskRealm-Setup.exe artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+          $target = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME } else { $env:GITHUB_SHA }
+          gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
 
 [executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
