@@ -115,29 +115,14 @@ jobs:
           if (-not (Test-Path -LiteralPath $setup)) {
             throw 'The Setup.exe installer was not created.'
           }
-          $portable = Join-Path $outputDir 'DeskRealm-Standalone-x64.zip'
-          if (Test-Path -LiteralPath $portable) {
-            Remove-Item -LiteralPath $portable -Force
-          }
-          Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $portable -CompressionLevel Optimal
-          if (-not (Test-Path -LiteralPath $portable)) {
-            throw 'The standalone ZIP package was not created.'
-          }
-
-          $checksumLines = foreach ($asset in @($setup, $portable)) {
-            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $(Split-Path $asset -Leaf)"
-          }
-          $checksumLines | Set-Content -Encoding ASCII (Join-Path $outputDir 'SHA256SUMS.txt')
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "DeskRealm-Setup.exe SHA-256: $hash" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
           name: DeskRealm-Setup
-          path: |
-            artifacts/release/DeskRealm-Setup.exe
-            artifacts/release/DeskRealm-Standalone-x64.zip
-            artifacts/release/SHA256SUMS.txt
+          path: artifacts/release/DeskRealm-Setup.exe
           retention-days: 14
 
   release:
@@ -178,6 +163,6 @@ jobs:
           }
 
           $target = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME } else { $env:GITHUB_SHA }
-          gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe artifacts/release/DeskRealm-Standalone-x64.zip artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+          gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
 
 [executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
