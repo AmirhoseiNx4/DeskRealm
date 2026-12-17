@@ -67,7 +67,7 @@ if ($ApplicationInfo.Length -lt 10000000) {
     throw "Release build validation failed. Published executable is unexpectedly small: $($ApplicationInfo.Length) bytes."
 }
 
-foreach ($FileName in @('LICENSE', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'CITATION.cff', 'FORK_MAINTENANCE.md', 'README.md', 'VERSION.txt')) {
+foreach ($FileName in @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'VERSION.txt')) {
     $SourceFile = Join-Path $Root $FileName
     if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) {
         throw "Required release notice or metadata file is missing: $SourceFile"

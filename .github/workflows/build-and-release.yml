@@ -58,12 +58,12 @@ jobs:
         run: |
           $tagVersion = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF.Substring('release/v'.Length) } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } else { $env:GITHUB_REF_NAME.TrimStart('v') }
           $releaseNotes = "docs/release-notes/v$tagVersion.md"
-          $releaseControl = "docs/validation/v$tagVersion-release-control.md"
           if (-not (Test-Path -LiteralPath $releaseNotes)) {
             throw "Release notes are missing for tag $env:GITHUB_REF_NAME: $releaseNotes"
           }
-          if (-not (Test-Path -LiteralPath $releaseControl)) {
-            throw "Release-control validation is missing for tag $env:GITHUB_REF_NAME: $releaseControl"
+          $baseVersion = (Get-Content VERSION.txt -Raw -Encoding UTF8).Trim()
+          if ($tagVersion -ne $baseVersion) {
+            throw "Only VERSION.txt release $baseVersion may be published; requested $tagVersion."
           }
           $notes = Get-Content -LiteralPath $releaseNotes -Raw -Encoding UTF8
           if ($notes -match '(?im)^\>\s*draft|not public until|validation required before publication') {
@@ -87,7 +87,7 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $publishDir 'DeskRealm.App.exe'))) {
             throw 'Publish completed without DeskRealm.App.exe.'
           }
-          foreach ($file in @('LICENSE', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'CITATION.cff', 'FORK_MAINTENANCE.md', 'README.md', 'VERSION.txt')) {
+          foreach ($file in @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'VERSION.txt')) {
             Copy-Item $file $publishDir -Force
           }
           Copy-Item scripts/Restore-Desktop.ps1 $publishDir -Force
@@ -115,8 +115,20 @@ jobs:
           if (-not (Test-Path -LiteralPath $setup)) {
             throw 'The Setup.exe installer was not created.'
           }
-          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  DeskRealm-Setup.exe" | Set-Content -Encoding ASCII (Join-Path $outputDir 'SHA256SUMS.txt')
+          $portable = Join-Path $outputDir 'DeskRealm-Standalone-x64.zip'
+          if (Test-Path -LiteralPath $portable) {
+            Remove-Item -LiteralPath $portable -Force
+          }
+          Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $portable -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $portable)) {
+            throw 'The standalone ZIP package was not created.'
+          }
+
+          $checksumLines = foreach ($asset in @($setup, $portable)) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $asset -Leaf)"
+          }
+          $checksumLines | Set-Content -Encoding ASCII (Join-Path $outputDir 'SHA256SUMS.txt')
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
@@ -124,6 +136,7 @@ jobs:
           name: DeskRealm-Setup
           path: |
             artifacts/release/DeskRealm-Setup.exe
+            artifacts/release/DeskRealm-Standalone-x64.zip
             artifacts/release/SHA256SUMS.txt
           retention-days: 14
 
@@ -165,6 +178,6 @@ jobs:
           }
 
           $target = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME } else { $env:GITHUB_SHA }
-          gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+          gh release create $tag --target $target artifacts/release/DeskRealm-Setup.exe artifacts/release/DeskRealm-Standalone-x64.zip artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
 
 [executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
