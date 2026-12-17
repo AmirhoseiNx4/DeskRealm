@@ -5,7 +5,7 @@ namespace DeskRealm.App.Services;
 internal sealed class DesktopIconLayout
 {
     [JsonPropertyName("version")]
-    public int Version { get; set; } = 3;
+    public int Version { get; set; } = 4;
 
     [JsonPropertyName("virtualDesktopId")]
     public string VirtualDesktopId { get; set; } = string.Empty;
@@ -77,6 +77,9 @@ internal sealed class DesktopIconPosition
     [JsonPropertyName("screenDeviceName")]
     public string ScreenDeviceName { get; set; } = string.Empty;
 
+    [JsonPropertyName("monitorIdentity")]
+    public string MonitorIdentity { get; set; } = string.Empty;
+
     [JsonPropertyName("screenRelativeX")]
     public int ScreenRelativeX { get; set; }
 
@@ -122,6 +125,12 @@ internal sealed class DisplayScreenInfo
     [JsonPropertyName("deviceName")]
     public string DeviceName { get; set; } = string.Empty;
 
+    [JsonPropertyName("monitorIdentity")]
+    public string MonitorIdentity { get; set; } = string.Empty;
+
+    [JsonPropertyName("monitorFriendlyName")]
+    public string MonitorFriendlyName { get; set; } = string.Empty;
+
     [JsonPropertyName("primary")]
     public bool Primary { get; set; }
 
@@ -161,3 +170,5 @@ internal sealed class DisplayScreenInfo
     [JsonPropertyName("orientation")]
     public string Orientation { get; set; } = string.Empty;
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

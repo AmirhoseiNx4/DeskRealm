@@ -58,10 +58,26 @@ if ($ChangelogText -notmatch $ChangelogHeaderPattern) {
 }
 
 if ($SkipBuild) {
-    Write-Warning 'Skipping local Build-Release validation because -SkipBuild was passed. Do not use this for a normal public release.'
+    Write-Warning 'Skipping local Setup.exe build because -SkipBuild was passed. Do not use this for a normal public release.'
 }
 else {
-    & (Join-Path $PSScriptRoot 'Build-Release.ps1')
+    & (Join-Path $PSScriptRoot 'Build-Setup.ps1')
+}
+
+$SetupArtifact = Join-Path $Root 'artifacts\release\DeskRealm-Setup.exe'
+$ChecksumArtifact = Join-Path $Root 'artifacts\release\SHA256SUMS.txt'
+if (-not $SkipBuild) {
+    if (-not (Test-Path -LiteralPath $SetupArtifact)) {
+        throw "The single Setup.exe release artifact is missing: $SetupArtifact"
+    }
+    if (-not (Test-Path -LiteralPath $ChecksumArtifact)) {
+        throw "The Setup.exe checksum file is missing: $ChecksumArtifact"
+    }
 }
 
 Write-Host "GitHub release preparation passed for $Tag." -ForegroundColor Green
+if (Test-Path -LiteralPath $SetupArtifact) {
+    Write-Host "Release artifact: $SetupArtifact"
+}
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

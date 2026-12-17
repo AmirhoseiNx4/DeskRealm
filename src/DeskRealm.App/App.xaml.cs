@@ -202,6 +202,12 @@ public partial class App : Application
         if (string.Equals(request.Operation, "save-current-variant", StringComparison.OrdinalIgnoreCase)) { iconLayouts.SaveCurrentVariant(request.VirtualDesktopId, request.RealmName); return; }
         if (string.Equals(request.Operation, "save-if-changed", StringComparison.OrdinalIgnoreCase)) { iconLayouts.SaveIfChanged(request.VirtualDesktopId, request.RealmName); return; }
         if (string.Equals(request.Operation, "save-locked-merge-new-icons", StringComparison.OrdinalIgnoreCase)) { iconLayouts.SaveLockedMergeNewIcons(request.VirtualDesktopId, request.RealmName); return; }
+        if (string.Equals(request.Operation, "save-source-view-if-matched", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(request.RealmPath)) throw new InvalidOperationException("Source view save requires realmPath.");
+            iconLayouts.SaveSourceViewIfMatched(request.VirtualDesktopId, request.RealmName, request.RealmPath);
+            return;
+        }
         if (string.Equals(request.Operation, "restore-when-ready", StringComparison.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(request.RealmPath)) throw new InvalidOperationException("restore-when-ready requires realmPath.");
@@ -216,3 +222,5 @@ public partial class App : Application
         try { new FileLogger(AppPaths.LogFilePath).Error(source, exception); } catch { /* avoid recursive crash */ }
     }
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

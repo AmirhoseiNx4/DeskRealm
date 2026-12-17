@@ -25,6 +25,7 @@ internal sealed class DesktopIconShellService
 
         try
         {
+            EnsureManualPositioningEnabled(view, transitionAware, "capture");
             folder = GetShellFolder(view, transitionAware);
             pidlsToFree.AddRange(EnumerateViewPidls(view, transitionAware));
             _logger.Info($"Icon layout capture phase: visible item count = {pidlsToFree.Count}.");
@@ -73,6 +74,9 @@ internal sealed class DesktopIconShellService
     }
 
     public DesktopViewProbe ProbeCurrentView(string expectedRealmPath)
+        => ProbeCurrentView(expectedRealmPath, out _);
+
+    public DesktopViewProbe ProbeCurrentView(string expectedRealmPath, out IReadOnlyList<DesktopIconPosition> positions)
     {
         if (string.IsNullOrWhiteSpace(expectedRealmPath))
         {
@@ -97,7 +101,7 @@ internal sealed class DesktopIconShellService
             .Select(entry => entry.Name!)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var positions = CapturePositions(transitionAware: true);
+        positions = CapturePositions(transitionAware: true);
         var pathBackedItems = positions
             .Where(icon => !string.IsNullOrWhiteSpace(icon.ShellParsingName) && Path.IsPathFullyQualified(icon.ShellParsingName))
             .ToList();
@@ -213,6 +217,7 @@ internal sealed class DesktopIconShellService
 
         try
         {
+            EnsureManualPositioningEnabled(view, transitionAware, "restore");
             folder = GetShellFolder(view, transitionAware);
             pidlsToFree.AddRange(EnumerateViewPidls(view, transitionAware));
             _logger.Info($"Icon layout restore phase: visible item count = {pidlsToFree.Count}.");
@@ -324,7 +329,7 @@ internal sealed class DesktopIconShellService
                 _logger.Warn(
                     $"Icon layout restore verification still has {unresolved.Count} icon(s) not at target position: {unresolvedNames}");
                 throw new TimeoutException(
-                    $"Icon layout verification failed for {unresolved.Count}/{attempted} visible target(s) within {verificationTimeoutMs} ms: {unresolvedNames}");
+                    $"Icon layout verification did not confirm stable placement for {unresolved.Count}/{attempted} visible target(s) within {verificationTimeoutMs} ms: {unresolvedNames}");
             }
 
             var verifiedRestored = attempted;
@@ -514,6 +519,23 @@ internal sealed class DesktopIconShellService
         }
     }
 
+    private void EnsureManualPositioningEnabled(IFolderView view, bool transitionAware, string operation)
+    {
+        var autoArrangeResult = view.GetAutoArrange();
+        if (autoArrangeResult < 0)
+        {
+            ThrowIfFailed(autoArrangeResult, $"IFolderView.GetAutoArrange({operation})", transitionAware);
+        }
+
+        if (autoArrangeResult == 0)
+        {
+            const string message =
+                "Windows Explorer Auto Arrange is enabled. DeskRealm will not save or restore custom icon positions while Windows is set to sort them automatically. Turn off Desktop > View > Auto arrange icons; DeskRealm will not change this Windows setting for you.";
+            _logger.Warn(message);
+            throw new InvalidOperationException(message);
+        }
+    }
+
     private void ApplyPositionsInChunks(
         IFolderView view,
         IReadOnlyList<RestoreTarget> targets,
@@ -547,42 +569,74 @@ internal sealed class DesktopIconShellService
             throw new ArgumentOutOfRangeException(nameof(verificationTimeoutMs));
         }
 
+        const int requiredStableSamples = 3;
+        const int stableSampleDelayMs = 100;
+
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var pending = FindTargetsNotAtPosition(view, targets, transitionAware);
         var previousCount = int.MaxValue;
         var probe = 0;
         var reapplyCount = 0;
+        var stableSamples = 0;
 
-        while (pending.Count > 0 && stopwatch.ElapsedMilliseconds < verificationTimeoutMs)
+        while (stopwatch.ElapsedMilliseconds < verificationTimeoutMs)
         {
-            if (pending.Count >= previousCount)
+            if (pending.Count == 0)
             {
-                ApplyPositionsInChunks(
-                    view,
-                    pending,
-                    $"adaptive-retry-{reapplyCount + 1}",
-                    transitionAware);
-                reapplyCount++;
+                stableSamples++;
+                if (stableSamples >= requiredStableSamples)
+                {
+                    break;
+                }
+
+                // Recheck the complete target set after Explorer has had time to reflow.
+                // Checking only the previous pending list misses icons that drift after a pass.
+                Thread.Sleep(stableSampleDelayMs);
+            }
+            else
+            {
+                stableSamples = 0;
+                if (pending.Count >= previousCount)
+                {
+                    ApplyPositionsInChunks(
+                        view,
+                        pending,
+                        $"adaptive-retry-{reapplyCount + 1}",
+                        transitionAware);
+                    reapplyCount++;
+                }
+
+                AdaptiveWait(probe++);
             }
 
             previousCount = pending.Count;
-            AdaptiveWait(probe++);
-            pending = FindTargetsNotAtPosition(view, pending, transitionAware);
+            pending = FindTargetsNotAtPosition(view, targets, transitionAware);
         }
 
         stopwatch.Stop();
-        if (pending.Count == 0)
+        if (pending.Count == 0 && stableSamples >= requiredStableSamples)
         {
             _logger.Info(
                 $"Icon layout restore verification passed: elapsed={stopwatch.Elapsed.TotalMilliseconds:0.0} ms, " +
-                $"reapplyCount={reapplyCount}.");
+                $"stableSamples={stableSamples}, reapplyCount={reapplyCount}.");
             return pending;
         }
 
+        var finalPending = FindTargetsNotAtPosition(view, targets, transitionAware);
+        if (finalPending.Count == 0)
+        {
+            _logger.Warn(
+                $"Icon layout restore positions currently match, but stability was not confirmed: " +
+                $"stableSamples={stableSamples}/{requiredStableSamples}, " +
+                $"elapsed={stopwatch.Elapsed.TotalMilliseconds:0.0} ms, reapplyCount={reapplyCount}.");
+            return targets.ToList();
+        }
+
         _logger.Warn(
-            $"Icon layout restore verification timeout: unresolved={pending.Count}/{targets.Count}, " +
+            $"Icon layout restore verification stability timeout: unresolved={finalPending.Count}/{targets.Count}, " +
+            $"stableSamples={stableSamples}/{requiredStableSamples}, " +
             $"elapsed={stopwatch.Elapsed.TotalMilliseconds:0.0} ms, reapplyCount={reapplyCount}.");
-        return FindTargetsNotAtPosition(view, targets, transitionAware);
+        return finalPending;
     }
 
     private static void AdaptiveWait(int probe)
@@ -944,158 +998,5 @@ internal sealed class DesktopIconShellService
         [PreserveSig]
         int GetViewStateStream(uint grfMode, out IStream ppStrm);
 
-        [PreserveSig]
-        int GetControlWindow(uint id, out IntPtr lphwnd);
 
-        [PreserveSig]
-        int SendControlMsg(uint id, uint uMsg, UIntPtr wParam, IntPtr lParam, out IntPtr pret);
-
-        [PreserveSig]
-        int QueryActiveShellView([MarshalAs(UnmanagedType.Interface)] out IShellView ppshv);
-
-        [PreserveSig]
-        int OnViewWindowActive(IShellView pshv);
-
-        [PreserveSig]
-        int SetToolbarItems(IntPtr lpButtons, uint nButtons, uint uFlags);
-    }
-
-    [ComImport]
-    [Guid("000214E3-0000-0000-C000-000000000046")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellView
-    {
-    }
-
-    [ComImport]
-    [Guid("000214E6-0000-0000-C000-000000000046")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellFolder
-    {
-        [PreserveSig]
-        int ParseDisplayName(
-            IntPtr hwnd,
-            IntPtr pbc,
-            [MarshalAs(UnmanagedType.LPWStr)] string pszDisplayName,
-            out uint pchEaten,
-            out IntPtr ppidl,
-            ref uint pdwAttributes);
-
-        [PreserveSig]
-        int EnumObjects(IntPtr hwnd, uint grfFlags, out IntPtr ppenumIDList);
-
-        [PreserveSig]
-        int BindToObject(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
-
-        [PreserveSig]
-        int BindToStorage(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
-
-        [PreserveSig]
-        int CompareIDs(IntPtr lParam, IntPtr pidl1, IntPtr pidl2);
-
-        [PreserveSig]
-        int CreateViewObject(IntPtr hwndOwner, ref Guid riid, out IntPtr ppv);
-
-        [PreserveSig]
-        int GetAttributesOf(uint cidl, IntPtr[] apidl, ref uint rgfInOut);
-
-        [PreserveSig]
-        int GetUIObjectOf(IntPtr hwndOwner, uint cidl, IntPtr[] apidl, ref Guid riid, IntPtr rgfReserved, out IntPtr ppv);
-
-        [PreserveSig]
-        int GetDisplayNameOf(IntPtr pidl, uint uFlags, out ShellStrRet pName);
-
-        [PreserveSig]
-        int SetNameOf(IntPtr hwnd, IntPtr pidl, [MarshalAs(UnmanagedType.LPWStr)] string pszName, uint uFlags, out IntPtr ppidlOut);
-    }
-
-    [ComImport]
-    [Guid("000214F2-0000-0000-C000-000000000046")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IEnumIDList
-    {
-        [PreserveSig]
-        int Next(uint celt, out IntPtr rgelt, out uint pceltFetched);
-
-        [PreserveSig]
-        int Skip(uint celt);
-
-        [PreserveSig]
-        int Reset();
-
-        [PreserveSig]
-        int Clone(out IEnumIDList ppenum);
-    }
-
-    [ComImport]
-    [Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFolderView
-    {
-        [PreserveSig]
-        int GetCurrentViewMode(out uint pViewMode);
-
-        [PreserveSig]
-        int SetCurrentViewMode(uint ViewMode);
-
-        [PreserveSig]
-        int GetFolder(ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
-
-        [PreserveSig]
-        int Item(int iItemIndex, out IntPtr ppidl);
-
-        [PreserveSig]
-        int ItemCount(uint uFlags, out int pcItems);
-
-        [PreserveSig]
-        int Items(uint uFlags, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
-
-        [PreserveSig]
-        int GetSelectionMarkedItem(out int piItem);
-
-        [PreserveSig]
-        int GetFocusedItem(out int piItem);
-
-        [PreserveSig]
-        int GetItemPosition(IntPtr pidl, out NativePoint ppt);
-
-        [PreserveSig]
-        int GetSpacing(out NativePoint ppt);
-
-        [PreserveSig]
-        int GetDefaultSpacing(out NativePoint ppt);
-
-        [PreserveSig]
-        int GetAutoArrange();
-
-        [PreserveSig]
-        int SelectItem(int iItem, uint dwFlags);
-
-        [PreserveSig]
-        int SelectAndPositionItems(
-            uint cidl,
-            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IntPtr[] apidl,
-            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] NativePoint[] apt,
-            uint dwFlags);
-    }
-}
-
-internal sealed class ShellViewTransitionException : Exception
-{
-    public ShellViewTransitionException(string message, Exception? innerException = null)
-        : base(message, innerException)
-    {
-    }
-}
-
-internal sealed record DesktopViewProbe(
-    string Fingerprint,
-    int VisibleItemCount,
-    int ExpectedEntryCount,
-    int ExpectedNameMatchCount,
-    int PathBackedItemCount,
-    int PathMatchCount,
-    int CommonDesktopPathCount,
-    int OutsideRealmPathCount,
-    int ForeignPathBackedItemCount,
-    bool HasExactRealmMembership);
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

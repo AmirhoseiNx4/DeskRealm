@@ -29,6 +29,11 @@ internal sealed class IconLayoutWorkerClientService : IDisposable
         RunWorker(new IconWorkerRequest(Guid.NewGuid(), "save-if-changed", virtualDesktopId, realmName, null, 0, 0), timeoutMs);
     }
 
+    public void SaveSourceViewIfMatched(Guid virtualDesktopId, string realmName, string realmPath, int timeoutMs)
+    {
+        RunWorker(new IconWorkerRequest(Guid.NewGuid(), "save-source-view-if-matched", virtualDesktopId, realmName, realmPath, 0, 0), timeoutMs);
+    }
+
     public void SaveLockedMergeNewIcons(Guid virtualDesktopId, string realmName, int timeoutMs)
     {
         RunWorker(new IconWorkerRequest(Guid.NewGuid(), "save-locked-merge-new-icons", virtualDesktopId, realmName, null, 0, 0), timeoutMs);
@@ -288,3 +293,5 @@ internal sealed class IconLayoutShellReadinessTimeoutException : TimeoutExceptio
     }
 }
 
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

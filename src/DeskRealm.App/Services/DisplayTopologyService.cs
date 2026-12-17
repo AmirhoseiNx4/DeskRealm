@@ -15,6 +15,7 @@ internal static class DisplayTopologyService
     public static DisplayTopologySnapshot Capture()
     {
         var screens = new List<DisplayScreenInfo>();
+        var monitorIdentities = DisplayConfigMonitorIdentityService.Capture();
         if (!EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (monitor, _, _, _) =>
             {
                 var info = new MONITORINFOEXW { cbSize = Marshal.SizeOf<MONITORINFOEXW>() };
@@ -23,12 +24,16 @@ internal static class DisplayTopologyService
                     throw new InvalidOperationException($"Could not read monitor information. Win32Error={Marshal.GetLastWin32Error()}.");
                 }
 
+                var deviceName = info.szDevice?.TrimEnd('\0') ?? string.Empty;
+                monitorIdentities.TryGetValue(deviceName, out var monitorIdentity);
                 var dpi = TryGetEffectiveDpi(monitor);
                 var bounds = info.rcMonitor;
                 var working = info.rcWork;
                 screens.Add(new DisplayScreenInfo
                 {
-                    DeviceName = info.szDevice?.TrimEnd('\0') ?? string.Empty,
+                    DeviceName = deviceName,
+                    MonitorIdentity = monitorIdentity?.Identity ?? string.Empty,
+                    MonitorFriendlyName = monitorIdentity?.FriendlyName ?? string.Empty,
                     Primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
                     BoundsX = bounds.left,
                     BoundsY = bounds.top,
@@ -51,6 +56,13 @@ internal static class DisplayTopologyService
 
         screens = screens.OrderBy(s => s.DeviceName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.BoundsX).ThenBy(s => s.BoundsY).ToList();
         if (screens.Count == 0) throw new InvalidOperationException("Display topology unavailable: Windows did not return any active screen.");
+
+        var primaryCount = screens.Count(screen => screen.Primary);
+        if (primaryCount != 1)
+        {
+            throw new InvalidOperationException(
+                $"Display topology unavailable: Windows reported {primaryCount} Primary monitors; exactly one is required. DeskRealm will not guess where desktop icons belong.");
+        }
 
         var minX = screens.Min(s => s.BoundsX);
         var minY = screens.Min(s => s.BoundsY);
@@ -76,16 +88,32 @@ internal static class DisplayTopologyService
         return hr == 0 ? ((int)dpiX, (int)dpiY) : (0, 0);
     }
 
+    // GDI names such as \\.\DISPLAY1 are enumeration labels, not monitor identities.
+    // Windows can renumber them after a display reconnect while the physical geometry is unchanged.
+    // Hash the stable geometry in deterministic positional order so those renames do not create
+    // a false topology change or send icons to a different monitor.
     private static string BuildExactKey(DisplayTopologySnapshot snapshot) => "display-topology-sha256:" + HashStableObject(new
     {
         snapshot.VirtualBoundsX, snapshot.VirtualBoundsY, snapshot.VirtualBoundsWidth, snapshot.VirtualBoundsHeight,
-        Screens = snapshot.Screens.Select(s => new { s.DeviceName, s.Primary, s.BoundsX, s.BoundsY, s.BoundsWidth, s.BoundsHeight, s.WorkingX, s.WorkingY, s.WorkingWidth, s.WorkingHeight, s.EffectiveDpiX, s.EffectiveDpiY, s.ScalePercent, s.Orientation })
+        Screens = snapshot.Screens
+            .OrderBy(s => s.BoundsX)
+            .ThenBy(s => s.BoundsY)
+            .ThenBy(s => s.BoundsWidth)
+            .ThenBy(s => s.BoundsHeight)
+            .Select(s => new { s.MonitorIdentity, s.Primary, s.BoundsX, s.BoundsY, s.BoundsWidth, s.BoundsHeight, s.WorkingX, s.WorkingY, s.WorkingWidth, s.WorkingHeight, s.EffectiveDpiX, s.EffectiveDpiY, s.ScalePercent, s.Orientation })
     });
 
     private static string BuildFamilyKey(DisplayTopologySnapshot snapshot) => "display-family-sha256:" + HashStableObject(new
     {
         ScreenCount = snapshot.Screens.Count,
-        Screens = snapshot.Screens.Select(s => new { s.DeviceName, s.Primary })
+        Screens = snapshot.Screens
+            .Select(s => new { s.BoundsWidth, s.BoundsHeight, s.EffectiveDpiX, s.EffectiveDpiY, s.ScalePercent, s.Orientation })
+            .OrderBy(s => s.BoundsWidth)
+            .ThenBy(s => s.BoundsHeight)
+            .ThenBy(s => s.EffectiveDpiX)
+            .ThenBy(s => s.EffectiveDpiY)
+            .ThenBy(s => s.ScalePercent)
+            .ThenBy(s => s.Orientation)
     });
 
     private static string HashStableObject(object source) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(source, StableJsonOptions)))).ToLowerInvariant();
@@ -102,3 +130,5 @@ internal static class DisplayTopologyService
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string? szDevice;
     }
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

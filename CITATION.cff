@@ -1,20 +1,34 @@
 cff-version: 1.2.0
 title: "DeskRealm"
-version: "0.7.0"
-message: "If you use or derive from DeskRealm, please cite this project."
+version: "0.8.6"
+message: "Please cite the original DeskRealm project by Ayahua and identify this as the independently maintained AmirhoseiNx4 fork when referencing fork-specific changes."
 authors:
   - name: "Ayahua"
-repository-code: "https://github.com/ekimaku/DeskRealm"
-url: "https://github.com/ekimaku/DeskRealm"
+    affiliation: "Original DeskRealm author"
+  - name: "AmirhoseiNx4"
+    affiliation: "Independent maintainer of this DeskRealm fork"
+repository-code: "https://github.com/AmirhoseiNx4/DeskRealm"
+url: "https://github.com/AmirhoseiNx4/DeskRealm"
 license: "Apache-2.0"
 keywords:
   - Windows
-  - virtual desktops
+  - Windows 11
+  - Windows virtual desktop manager
+  - virtual desktop organizer
+  - desktop workspace manager
   - desktop icons
-  - productivity
+  - multi-monitor
+  - per-monitor icon layout
   - WinUI 3
   - dotnet
 abstract: >
-  DeskRealm is a Windows tray utility that gives each Windows virtual desktop
-  its own Desktop folder, display-topology-aware icon layout and optional
-  direct hotkeys.
+  Independently maintained DeskRealm fork based on the original project by Ayahua.
+  This fork adds physical monitor identity and per-monitor icon layout persistence,
+  count-independent Windows virtual-desktop GUID parsing, native Desktop protection,
+  regression coverage and a safer per-user Windows installer.
+related_identifiers:
+  - identifier: "https://github.com/ekimaku/DeskRealm"
+    description: "Original upstream DeskRealm repository by Ayahua"
+    relation: "isDerivedFrom"
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

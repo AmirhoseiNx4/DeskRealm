@@ -24,23 +24,14 @@ internal sealed class VirtualDesktopRegistryService
         using var key = Registry.CurrentUser.OpenSubKey(VirtualDesktopsKey, writable: false)
             ?? throw new InvalidOperationException($"Registry not found: HKCU\\{VirtualDesktopsKey}");
 
-        if (key.GetValue("VirtualDesktopIDs") is not byte[] ids || ids.Length < 16)
-        {
-            throw new InvalidOperationException("VirtualDesktopIDs is missing or empty. Open Win+Tab and create at least one virtual desktop.");
-        }
+        var ids = key.GetValue("VirtualDesktopIDs") as byte[];
+        var desktopIds = VirtualDesktopIdParser.Parse(ids);
 
-        if (ids.Length % 16 != 0)
+        var list = new List<VirtualDesktopInfo>(desktopIds.Count);
+        for (var index = 0; index < desktopIds.Count; index++)
         {
-            throw new InvalidOperationException($"Invalid VirtualDesktopIDs: length {ids.Length}, expected multiple of 16.");
-        }
-
-        var list = new List<VirtualDesktopInfo>();
-        for (var offset = 0; offset < ids.Length; offset += 16)
-        {
-            var buffer = new byte[16];
-            Array.Copy(ids, offset, buffer, 0, 16);
-            var id = new Guid(buffer);
-            var number = list.Count + 1;
+            var id = desktopIds[index];
+            var number = index + 1;
             var registryName = GetDesktopName(key, id);
             if (!string.IsNullOrWhiteSpace(registryName))
             {
@@ -308,3 +299,5 @@ internal sealed class VirtualDesktopRegistryService
 
     private sealed record CurrentDesktopCandidate(Guid Id, string Source);
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

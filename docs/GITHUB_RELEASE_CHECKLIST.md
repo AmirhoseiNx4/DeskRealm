@@ -1,31 +1,48 @@
-# GitHub release checklist
+# GitHub release checklist — v0.8.6
+
+## Repository safety and attribution
+
+- [ ] Confirm the local repository is the intended DeskRealm fork.
+- [ ] Confirm `upstream` points to https://github.com/ekimaku/DeskRealm.git.
+- [ ] Confirm `origin` points to https://github.com/AmirhoseiNx4/DeskRealm.git; never push to upstream.
+- [ ] Confirm the fork is public and the authenticated GitHub account is AmirhoseiNx4.
+- [x] Preserve the original LICENSE and NOTICE, credit Ayahua, and identify AmirhoseiNx4 as the independent fork maintainer.
+- [x] Review the release diff, including the desktop-count parser, native Desktop protection and installer changes.
+- [ ] Confirm generated backups, logs, local configuration and build artifacts are not staged.
 
 ## Freeze and local validation
 
-- [ ] Start from the validated v0.7.0 worktree; do not overlay a candidate ZIP onto it.
-- [ ] Run `./scripts/Prepare-GitHubRelease.ps1 -Version 0.7.0`.
-- [ ] Launch `dist/DeskRealm/DeskRealm.App.exe` and perform the final focused smoke pass from `SMOKE_TEST.md`.
-- [ ] Verify `VERSION.txt` and project version say `0.7.0`, and the public CHANGELOG/release-notes headings are titled `v0.7.0`.
-- [ ] Review README media: the realm-switching GIF uses asset `80818a95-7ed6-40e8-915c-afb4475325f5` and the Realm Studio UI GIF below it uses asset `33d0f1e5-d6c0-4177-9074-ee8a20178d12`.
-- [ ] Review `git status`; no generated output, local config, logs or release artifacts may be staged.
+- [x] Align VERSION.txt, project version, CITATION.cff, CHANGELOG, README and release-note headings to 0.8.6.
+- [x] Run the deterministic regression harness, including dynamic desktop-count and malformed-GUID cases.
+- [x] Run the live Windows display integration check on the current multi-monitor setup.
+- [x] Verify that the current four-desktop Windows session remains unchanged.
+- [ ] Parse all executable PowerShell scripts and compile scripts/DeskRealm-Setup.iss with Inno Setup 6.
+- [ ] Verify Setup.exe installs to the fixed per-user path without a directory-selection page or Administrator request.
+- [ ] Verify Setup creates a Start Menu shortcut only and does not create Desktop files or shortcuts.
+- [ ] Test upgrade, ordinary uninstall, and user-data preservation in an isolated profile.
+- [x] Verify source-level protections for native Desktop association and deleted-desktop recovery.
+- [ ] Verify SHA256SUMS.txt against DeskRealm-Setup.exe.
 
 ## Commit and tag
 
-```powershell
-git add -A
-git commit -m "release: DeskRealm v0.7.0 Realm Studio"
-git tag -a v0.7.0 -m "DeskRealm v0.7.0"
-git push origin main
-git push origin v0.7.0
-```
+Only after all checks pass:
+
+    git add <reviewed-source-and-documentation-files>
+    git commit -m "release: DeskRealm v0.8.6 dynamic virtual desktop support"
+    git tag -a v0.8.6 -m "DeskRealm v0.8.6"
+    git push origin main
+    git push origin v0.8.6
+
+The local remote named `origin` must point to the fork, not upstream.
 
 ## GitHub Actions and release assets
 
-- [ ] Confirm the Windows build job passed for the `v0.7.0` tag.
-- [ ] Confirm the GitHub release was created from `docs/release-notes/v0.7.0.md`.
-- [ ] Confirm release assets include:
-  - `DeskRealm-0.7.0-win-x64-portable.zip`
-  - `DeskRealm-0.7.0-win-x64-install-bundle.zip`
-  - `SHA256SUMS.txt`
-- [ ] Download the portable ZIP from the GitHub release, extract it into a fresh folder, launch `DeskRealm.App.exe`, then close through the tray.
-- [ ] Mark v0.7.0 as the latest local rollback ZIP after the public asset smoke pass succeeds.
+- [ ] Confirm the Windows build and regression tests pass for tag v0.8.6.
+- [ ] Confirm the GitHub release is created from docs/release-notes/v0.8.6.md.
+- [ ] Confirm release assets include only:
+  - DeskRealm-Setup.exe
+  - SHA256SUMS.txt
+- [ ] Download Setup.exe from GitHub and test it from a clean Windows profile.
+- [ ] Verify ordinary uninstall preserves configuration, managed desktop folders, icon layouts, wallpapers and recovery backups.
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

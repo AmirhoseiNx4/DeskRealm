@@ -2,11 +2,11 @@ name: Build, validate and release
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
     tags:
       - 'v*'
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows artifacts
+    name: Build Windows Setup.exe
     runs-on: windows-latest
 
     steps:
@@ -25,6 +25,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Run regression tests
+        run: dotnet run --project tests/PrimaryMonitorMapper/PrimaryMonitorMapper.Tests.csproj --configuration Release
 
       - name: Resolve version
         id: version
@@ -37,6 +40,9 @@ jobs:
               throw "Tag version $version does not match VERSION.txt $baseVersion."
             }
           }
+          elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') {
+            $version = $env:GITHUB_REF_NAME.Substring('release/'.Length).TrimStart('v')
+          }
           else {
             $version = "$baseVersion-ci.$env:GITHUB_RUN_NUMBER"
           }
@@ -44,10 +50,10 @@ jobs:
           Write-Host "DeskRealm artifact version: $version"
 
       - name: Validate tagged release metadata
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v')
         shell: pwsh
         run: |
-          $tagVersion = $env:GITHUB_REF_NAME.TrimStart('v')
+          $tagVersion = if ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } else { $env:GITHUB_REF_NAME.TrimStart('v') }
           $releaseNotes = "docs/release-notes/v$tagVersion.md"
           $releaseControl = "docs/validation/v$tagVersion-release-control.md"
           if (-not (Test-Path -LiteralPath $releaseNotes)) {
@@ -57,7 +63,7 @@ jobs:
             throw "Release-control validation is missing for tag $env:GITHUB_REF_NAME: $releaseControl"
           }
           $notes = Get-Content -LiteralPath $releaseNotes -Raw -Encoding UTF8
-          if ($notes -match '(?im)^>\s*draft|not public until|validation required before publication') {
+          if ($notes -match '(?im)^\>\s*draft|not public until|validation required before publication') {
             throw "Release notes still contain draft/publication-gate wording."
           }
 
@@ -70,77 +76,58 @@ jobs:
       - name: Publish self-contained win-x64 app
         shell: pwsh
         run: |
-          $publishDir = Join-Path $pwd 'artifacts/publish/DeskRealm'
-          dotnet publish src/DeskRealm.App/DeskRealm.App.csproj `
-            --configuration Release `
-            --runtime win-x64 `
-            --self-contained true `
-            --output $publishDir `
-            --no-restore `
-            /p:PublishSingleFile=true `
-            /p:WindowsAppSDKSelfContained=true `
-            /p:IncludeNativeLibrariesForSelfExtract=true `
-            /p:PublishTrimmed=false `
-            /p:Version=${{ steps.version.outputs.version }}
-
+          $publishDir = Join-Path $pwd 'dist/DeskRealm'
+          dotnet publish src/DeskRealm.App/DeskRealm.App.csproj --configuration Release --runtime win-x64 --self-contained true --output $publishDir --no-restore /p:PublishSingleFile=true /p:WindowsAppSDKSelfContained=true /p:IncludeNativeLibrariesForSelfExtract=true /p:PublishTrimmed=false /p:Version=${{ steps.version.outputs.version }}
+          if ($LASTEXITCODE -ne 0) {
+            throw "dotnet publish failed with exit code $LASTEXITCODE."
+          }
           if (-not (Test-Path -LiteralPath (Join-Path $publishDir 'DeskRealm.App.exe'))) {
             throw 'Publish completed without DeskRealm.App.exe.'
           }
-          Copy-Item LICENSE $publishDir -Force
-          Copy-Item NOTICE $publishDir -Force
-          Copy-Item README.md $publishDir -Force
-          Copy-Item VERSION.txt $publishDir -Force
+          foreach ($file in @('LICENSE', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'CITATION.cff', 'FORK_MAINTENANCE.md', 'README.md', 'VERSION.txt')) {
+            Copy-Item $file $publishDir -Force
+          }
           Copy-Item scripts/Restore-Desktop.ps1 $publishDir -Force
 
-      - name: Create portable ZIP
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build the single Setup.exe installer
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          New-Item -ItemType Directory -Force -Path artifacts/release | Out-Null
-          Compress-Archive -Path artifacts/publish/DeskRealm/* -DestinationPath "artifacts/release/DeskRealm-$version-win-x64-portable.zip" -Force
-
-      - name: Create install bundle ZIP
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $bundle = Join-Path $pwd 'artifacts/install-bundle'
-          New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'app') | Out-Null
-          Copy-Item artifacts/publish/DeskRealm/* (Join-Path $bundle 'app') -Recurse -Force
-          Copy-Item scripts/Install-DeskRealm.ps1 $bundle -Force
-          Copy-Item scripts/Uninstall-DeskRealm.ps1 $bundle -Force
-          Copy-Item LICENSE $bundle -Force
-          Copy-Item NOTICE $bundle -Force
-          @"
-          DeskRealm install bundle
-          ========================
-
-          1. Review Install-DeskRealm.ps1.
-          2. Open PowerShell in this folder.
-          3. Run:
-             powershell -ExecutionPolicy Bypass -File .\Install-DeskRealm.ps1
-          "@ | Set-Content -Encoding UTF8 (Join-Path $bundle 'README-INSTALL.txt')
-          Compress-Archive -Path "$bundle/*" -DestinationPath "artifacts/release/DeskRealm-$version-win-x64-install-bundle.zip" -Force
-
-      - name: Create SHA-256 checksums
-        shell: pwsh
-        run: |
-          $checksums = Get-ChildItem artifacts/release/*.zip | Sort-Object Name | ForEach-Object {
-            $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256
-            "$($hash.Hash.ToLowerInvariant())  $($_.Name)"
+          $publishDir = Join-Path $pwd 'dist/DeskRealm'
+          $outputDir = Join-Path $pwd 'artifacts/release'
+          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            throw "Inno Setup compiler not found: $compiler"
           }
-          $checksums | Set-Content -Encoding ASCII artifacts/release/SHA256SUMS.txt
+          & $compiler "/DAppVersion=$version" "/DPublishDir=$publishDir" "/DOutputDir=$outputDir" scripts/DeskRealm-Setup.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE."
+          }
+          $setup = Join-Path $outputDir 'DeskRealm-Setup.exe'
+          if (-not (Test-Path -LiteralPath $setup)) {
+            throw 'The Setup.exe installer was not created.'
+          }
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DeskRealm-Setup.exe" | Set-Content -Encoding ASCII (Join-Path $outputDir 'SHA256SUMS.txt')
 
-      - name: Upload build artifacts
+      - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeskRealm-windows-artifacts-${{ steps.version.outputs.version }}
-          path: artifacts/release/*
+          name: DeskRealm-Setup
+          path: |
+            artifacts/release/DeskRealm-Setup.exe
+            artifacts/release/SHA256SUMS.txt
           retention-days: 14
 
   release:
     name: Create GitHub release
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v')
     runs-on: windows-latest
     permissions:
       contents: write
@@ -149,17 +136,29 @@ jobs:
       - name: Checkout release notes
         uses: actions/checkout@v4
 
-      - name: Download Windows artifacts
+      - name: Download Setup.exe artifact
         uses: actions/download-artifact@v4
         with:
-          pattern: DeskRealm-windows-artifacts-*
+          name: DeskRealm-Setup
           path: artifacts/release
-          merge-multiple: true
 
       - name: Create GitHub Release from tag
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          gh release create $tag artifacts/release/* --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+          $tag = if ($env:GITHUB_REF -like 'refs/heads/release/v*') {
+            $env:GITHUB_REF_NAME.Substring('release/'.Length)
+          } else {
+            $env:GITHUB_REF_NAME
+          }
+
+          $existingRelease = gh release view $tag --json url --jq .url 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existingRelease) {
+            Write-Host "Release $tag already exists at $existingRelease; nothing to recreate."
+            exit 0
+          }
+
+          gh release create $tag --target $env:GITHUB_SHA artifacts/release/DeskRealm-Setup.exe artifacts/release/SHA256SUMS.txt --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

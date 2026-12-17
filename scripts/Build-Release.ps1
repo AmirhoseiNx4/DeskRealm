@@ -23,34 +23,62 @@ if (-not $SkipClean) {
     & (Join-Path $PSScriptRoot 'Clean-DeskRealm.ps1') -All
 }
 
-# Keep the release path conventional and inspectable: restore the publish RID,
-# compile Release, then publish the same project without a second restore.
-dotnet restore $Project --runtime $Runtime
-dotnet build $Project --configuration Release --no-restore
-dotnet publish $Project `
-    --configuration Release `
-    --runtime $Runtime `
-    --self-contained true `
-    --output $Dist `
-    --no-restore `
-    /p:PublishSingleFile=true `
-    /p:WindowsAppSDKSelfContained=true `
-    /p:IncludeNativeLibrariesForSelfExtract=true `
-    /p:PublishTrimmed=false
+& dotnet restore $Project --runtime $Runtime
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet restore failed with exit code $LASTEXITCODE."
+}
 
-$RequiredFiles = @(
-    (Join-Path $Dist 'DeskRealm.App.exe'),
-    (Join-Path $Root 'VERSION.txt')
+& dotnet build $Project --configuration Release --no-restore
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet build failed with exit code $LASTEXITCODE."
+}
+
+$PublishArgs = @(
+    'publish'
+    $Project
+    '--configuration'
+    'Release'
+    '--runtime'
+    $Runtime
+    '--self-contained'
+    'true'
+    '--output'
+    $Dist
+    '--no-restore'
+    '/p:PublishSingleFile=true'
+    '/p:WindowsAppSDKSelfContained=true'
+    '/p:IncludeNativeLibrariesForSelfExtract=true'
+    '/p:PublishTrimmed=false'
+    '/p:DebugType=None'
+    '/p:DebugSymbols=false'
 )
-foreach ($RequiredFile in $RequiredFiles) {
-    if (-not (Test-Path -LiteralPath $RequiredFile)) {
-        throw "Release build validation failed. Required file is missing: $RequiredFile"
-    }
+& dotnet @PublishArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish failed with exit code $LASTEXITCODE."
 }
 
-foreach ($FileName in @('LICENSE', 'NOTICE', 'README.md', 'VERSION.txt')) {
-    Copy-Item (Join-Path $Root $FileName) $Dist -Force
+$ApplicationExe = Join-Path $Dist 'DeskRealm.App.exe'
+if (-not (Test-Path -LiteralPath $ApplicationExe -PathType Leaf)) {
+    throw "Release build validation failed. Application executable is missing: $ApplicationExe"
 }
-Copy-Item (Join-Path $PSScriptRoot 'Restore-Desktop.ps1') $Dist -Force
+
+$ApplicationInfo = Get-Item -LiteralPath $ApplicationExe
+if ($ApplicationInfo.Length -lt 10000000) {
+    throw "Release build validation failed. Published executable is unexpectedly small: $($ApplicationInfo.Length) bytes."
+}
+
+foreach ($FileName in @('LICENSE', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'CITATION.cff', 'FORK_MAINTENANCE.md', 'README.md', 'VERSION.txt')) {
+    $SourceFile = Join-Path $Root $FileName
+    if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) {
+        throw "Required release notice or metadata file is missing: $SourceFile"
+    }
+
+    Copy-Item -LiteralPath $SourceFile -Destination $Dist -Force
+}
+
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Restore-Desktop.ps1') -Destination $Dist -Force
 
 Write-Host "DeskRealm release build completed: $Dist" -ForegroundColor Green
+Write-Host "Application size: $($ApplicationInfo.Length) bytes"
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

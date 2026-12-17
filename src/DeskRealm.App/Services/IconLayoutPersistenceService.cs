@@ -43,6 +43,33 @@ internal sealed class IconLayoutPersistenceService
         SaveInternal(virtualDesktopId, realmName, saveOnlyIfChanged: true, operation: "autosave");
     }
 
+    // Native Task View changes the Windows GUID before DeskRealm changes the Known Folder.
+    // Save only the exact, still-visible source realm, never a speculative target view.
+    public void SaveSourceViewIfMatched(Guid virtualDesktopId, string realmName, string realmPath)
+    {
+        var expected = NormalizePath(realmPath);
+        try
+        {
+            if (!string.Equals(NormalizePath(_knownFolder.GetDesktopPath()), expected, StringComparison.OrdinalIgnoreCase))
+                return;
+            var topology = DisplayTopologyService.Capture();
+            var probe = _desktopIcons.ProbeCurrentView(expected, out var captured);
+            if (!probe.HasExactRealmMembership || probe.ExpectedEntryCount == 0 ||
+                !string.Equals(NormalizePath(_knownFolder.GetDesktopPath()), expected, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(DisplayTopologyService.Capture().Key, topology.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.Info($"Task View source save skipped: source membership or topology not verified for {realmName}.");
+                return;
+            }
+            SaveInternal(virtualDesktopId, realmName, saveOnlyIfChanged: true,
+                operation: "native-task-view-source-save", confirmedPositions: captured);
+        }
+        catch (ShellViewTransitionException ex)
+        {
+            _logger.Info($"Task View source save skipped during Explorer transition: {ex.Message}");
+        }
+    }
+
     public void SaveLockedMergeNewIcons(Guid virtualDesktopId, string realmName)
     {
         SaveLockedMergeNewIconsInternal(virtualDesktopId, realmName);
@@ -99,7 +126,7 @@ internal sealed class IconLayoutPersistenceService
         }
 
         var latest = layout.Variants.OrderByDescending(v => v.SavedAt).First();
-        layout.Version = 3;
+        layout.Version = 4;
         layout.SavedAt = latest.SavedAt;
         layout.DisplayTopologyKey = latest.DisplayTopologyKey;
         layout.DisplayTopologyFamilyKey = latest.DisplayTopologyFamilyKey;
@@ -263,24 +290,92 @@ internal sealed class IconLayoutPersistenceService
 
         ValidateLayoutOwner(layout, virtualDesktopId, path);
 
-        var selected = SelectVariant(layout, currentTopology);
-        if (selected.Icons.Count == 0)
+        var invalidVariantCount = layout.Variants.Count(v => !IsVariantWithinSourceBounds(v));
+        if (invalidVariantCount > 0)
         {
-            _logger.Info($"Icon layout restore skipped: selected layout is empty for {realmName} {virtualDesktopId:B}.");
+            _logger.Warn(
+                $"Icon layout restore ignored {invalidVariantCount} saved variant(s) with coordinates outside their captured virtual display bounds for {realmName} {virtualDesktopId:B}.");
+        }
+
+        var selected = SelectVariant(layout, currentTopology);
+        if (string.Equals(selected.MatchKind, "no-compatible-layout", StringComparison.Ordinal))
+        {
+            _logger.Info(
+                $"No saved layout matches any connected physical monitor for {realmName} {virtualDesktopId:B}. " +
+                "DeskRealm is leaving Windows' native monitor/Primary icon placement untouched and saving it as a new topology baseline.");
+            SaveInternal(
+                virtualDesktopId,
+                realmName,
+                saveOnlyIfChanged: false,
+                operation: "windows-native-layout-baseline-after-primary-change");
             return;
         }
 
-        var iconsToRestore = string.Equals(selected.MatchKind, "exact-topology", StringComparison.OrdinalIgnoreCase)
-            ? selected.Icons
-            : AdaptIconsToCurrentTopology(selected.Icons, selected.SourceTopology, currentTopology);
+        if (selected.Icons.Count == 0)
+        {
+            _logger.Warn($"Icon layout restore skipped: no valid saved positions remain for {realmName} {virtualDesktopId:B}.");
+            return;
+        }
+
+        var iconsToRestore = AdaptIconsToCurrentTopology(
+            selected.Icons,
+            selected.SourceTopology,
+            currentTopology,
+            out var unavailableIcons);
+
+        if (iconsToRestore.Count == 0)
+        {
+            _logger.Info(
+                $"No saved icons belong to a currently connected monitor for {realmName} {virtualDesktopId:B}. " +
+                "DeskRealm is leaving all current positions under Windows Explorer's control.");
+            if (!string.Equals(
+                    selected.SourceTopology?.Key,
+                    currentTopology.Key,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                SaveInternal(
+                    virtualDesktopId,
+                    realmName,
+                    saveOnlyIfChanged: false,
+                    operation: "windows-native-layout-baseline-after-monitor-change");
+            }
+
+            return;
+        }
+
+        if (unavailableIcons.Count > 0)
+        {
+            var names = string.Join(", ", unavailableIcons.Take(8).Select(icon =>
+                string.IsNullOrWhiteSpace(icon.DisplayName) ? icon.ItemKey : icon.DisplayName));
+            _logger.Warn(
+                $"Icon layout restore left {unavailableIcons.Count} icon(s) under Windows control because their saved physical monitor is not connected or could not be identified: {names}.");
+        }
 
         var restored = _desktopIcons.RestorePositions(
             iconsToRestore,
             verificationTimeoutMs,
             transitionAware);
+
+        // Save the resulting per-monitor positions as a variant for the current topology.
+        // This records Windows' native placement after a Primary/topology change without
+        // rewriting the older layout for a different monitor arrangement.
+        if (unavailableIcons.Count > 0 ||
+            !string.Equals(
+                selected.SourceTopology?.Key,
+                currentTopology.Key,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            SaveInternal(
+                virtualDesktopId,
+                realmName,
+                saveOnlyIfChanged: false,
+                operation: "per-monitor-adapted-topology-baseline");
+        }
+
         _logger.Info(
             $"Icon layout restored: {realmName} {virtualDesktopId:B} -> {restored}/{iconsToRestore.Count} icons " +
-            $"(variant={selected.MatchKind}, topology={currentTopology.Key}, path={path})");
+            $"(variant={selected.MatchKind}, matchedMonitors={MonitorLayoutMapper.CountMatchingMonitors(selected.SourceTopology, currentTopology)}/{currentTopology.Screens.Count}, " +
+            $"topology={currentTopology.Key}, path={path})");
     }
 
 
@@ -398,12 +493,33 @@ internal sealed class IconLayoutPersistenceService
         return topologyKey.Length <= 18 ? topologyKey : topologyKey[..18] + "…";
     }
 
-    private void SaveInternal(Guid virtualDesktopId, string realmName, bool saveOnlyIfChanged, string operation)
+    private void SaveInternal(Guid virtualDesktopId, string realmName, bool saveOnlyIfChanged, string operation, IReadOnlyList<DesktopIconPosition>? confirmedPositions = null)
     {
         Directory.CreateDirectory(LayoutRoot);
 
         var topology = DisplayTopologyService.Capture();
-        var icons = EnrichIconsWithDisplayTopology(_desktopIcons.CapturePositions(), topology).ToList();
+        var capturedPositions = confirmedPositions ?? _desktopIcons.CapturePositions();
+        if (!ArePositionsWithinTopologyBounds(capturedPositions, topology, out var outsideBounds))
+        {
+            var names = string.Join(", ", outsideBounds.Take(8).Select(icon =>
+                string.IsNullOrWhiteSpace(icon.DisplayName) ? icon.ItemKey : icon.DisplayName));
+            _logger.Warn(
+                $"Icon layout save skipped: {outsideBounds.Count} captured position(s) fall outside the current virtual display bounds for {realmName} {virtualDesktopId:B}. " +
+                $"Affected icons: {names}. Existing saved layout was preserved.");
+            return;
+        }
+
+        var icons = EnrichIconsWithDisplayTopology(capturedPositions, topology, out var unmappedIcons);
+        if (unmappedIcons.Count > 0)
+        {
+            var names = string.Join(", ", unmappedIcons.Take(8).Select(icon =>
+                string.IsNullOrWhiteSpace(icon.DisplayName) ? icon.ItemKey : icon.DisplayName));
+            _logger.Warn(
+                $"Icon layout save skipped: {unmappedIcons.Count} icon(s) could not be assigned to an actual connected monitor. " +
+                $"Existing saved layout was preserved. Affected icons: {names}.");
+            return;
+        }
+
         var path = GetLayoutPath(virtualDesktopId);
         var now = DateTimeOffset.Now;
 
@@ -435,7 +551,7 @@ internal sealed class IconLayoutPersistenceService
             operation,
             maximumVariantCount: 24);
 
-        layout.Version = 3;
+        layout.Version = 4;
         layout.VirtualDesktopId = virtualDesktopId.ToString("B");
         layout.RealmName = realmName;
         layout.SavedAt = now;
@@ -457,7 +573,7 @@ internal sealed class IconLayoutPersistenceService
         var mode = saveOnlyIfChanged ? "autosaved" : "saved";
         _logger.Info(
             $"Icon layout {mode}: {realmName} {virtualDesktopId:B} -> {icons.Count} icons " +
-            $"(operation={operation}, currentTopology={topology.Key}, preservedVariants={preservedVariants.Count}, " +
+            $"(operation={operation}, monitors={topology.Screens.Count}, currentTopology={topology.Key}, preservedVariants={preservedVariants.Count}, " +
             $"variants={layout.Variants.Count}, path={path})");
     }
 
@@ -466,7 +582,26 @@ internal sealed class IconLayoutPersistenceService
         Directory.CreateDirectory(LayoutRoot);
 
         var topology = DisplayTopologyService.Capture();
-        var capturedIcons = EnrichIconsWithDisplayTopology(_desktopIcons.CapturePositions(), topology).ToList();
+        var capturedPositions = _desktopIcons.CapturePositions();
+        if (!ArePositionsWithinTopologyBounds(capturedPositions, topology, out var outsideBounds))
+        {
+            var names = string.Join(", ", outsideBounds.Take(8).Select(icon =>
+                string.IsNullOrWhiteSpace(icon.DisplayName) ? icon.ItemKey : icon.DisplayName));
+            _logger.Warn(
+                $"Locked icon-layout merge skipped: {outsideBounds.Count} captured position(s) fall outside the current virtual display bounds for {realmName} {virtualDesktopId:B}. " +
+                $"Affected icons: {names}. Existing saved layout was preserved.");
+            return;
+        }
+
+        var capturedIcons = EnrichIconsWithDisplayTopology(capturedPositions, topology, out var unmappedIcons);
+        if (unmappedIcons.Count > 0)
+        {
+            _logger.Warn(
+                $"Locked icon-layout merge skipped: {unmappedIcons.Count} icon(s) could not be assigned to a connected monitor. " +
+                "Existing saved layout was preserved.");
+            return;
+        }
+
         var path = GetLayoutPath(virtualDesktopId);
         var now = DateTimeOffset.Now;
 
@@ -483,22 +618,36 @@ internal sealed class IconLayoutPersistenceService
             return;
         }
 
-        var existingIdentityKeys = BuildIconIdentitySet(existingVariant.Icons);
-        var newIcons = capturedIcons
-            .Where(icon => !IconMatchesExisting(icon, existingIdentityKeys))
-            .ToList();
-
-        if (newIcons.Count == 0)
+        var existingIconsOnConnectedMonitors = AdaptIconsToCurrentTopology(
+            existingVariant.Icons,
+            existingVariant.DisplayTopology,
+            topology,
+            out var unavailableExistingIcons);
+        if (unavailableExistingIcons.Count > 0)
         {
-            _logger.Info($"Icon layout locked autosave skipped: no new icons detected for {realmName} {virtualDesktopId:B} under topology {topology.Key}.");
+            _logger.Warn(
+                $"Locked icon-layout merge skipped: {unavailableExistingIcons.Count} saved icon(s) no longer map safely to a connected physical monitor. " +
+                "Existing saved layout was preserved.");
             return;
         }
 
-        var mergedIcons = existingVariant.Icons
+        var existingIdentityKeys = BuildIconIdentitySet(existingIconsOnConnectedMonitors);
+        var newIcons = capturedIcons
+            .Where(icon => !IconMatchesExisting(icon, existingIdentityKeys))
+            .ToList();
+        var monitorNormalizationChanged =
+            LayoutFingerprint(existingVariant.Icons) != LayoutFingerprint(existingIconsOnConnectedMonitors);
+
+        if (newIcons.Count == 0 && !monitorNormalizationChanged)
+        {
+            _logger.Info($"Icon layout locked autosave skipped: no new icons or per-monitor normalization needed for {realmName} {virtualDesktopId:B} under topology {topology.Key}.");
+            return;
+        }
+
+        // Preserve the saved collection order. Coordinates and monitor identity define
+        // the user's layout; never sort or move icons to the Windows Primary monitor.
+        var mergedIcons = existingIconsOnConnectedMonitors
             .Concat(newIcons)
-            .OrderBy(i => i.Y)
-            .ThenBy(i => i.X)
-            .ThenBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var replacement = new DesktopIconLayoutVariant
@@ -516,7 +665,7 @@ internal sealed class IconLayoutPersistenceService
             operation: "locked-merge-new-icons",
             maximumVariantCount: 24);
 
-        layout.Version = 3;
+        layout.Version = 4;
         layout.VirtualDesktopId = virtualDesktopId.ToString("B");
         layout.RealmName = realmName;
         layout.SavedAt = now;
@@ -537,7 +686,7 @@ internal sealed class IconLayoutPersistenceService
 
         _logger.Info(
             $"Icon layout locked autosave merged new icons: {realmName} {virtualDesktopId:B} -> " +
-            $"new={newIcons.Count}, total={mergedIcons.Count}, topology={topology.Key}, " +
+            $"new={newIcons.Count}, total={mergedIcons.Count}, monitors={topology.Screens.Count}, topology={topology.Key}, " +
             $"preservedVariants={preservedVariants.Count}, variants={layout.Variants.Count}, path={path}");
     }
 
@@ -668,7 +817,7 @@ internal sealed class IconLayoutPersistenceService
         {
             return new DesktopIconLayout
             {
-                Version = 3,
+                Version = 4,
                 VirtualDesktopId = virtualDesktopId.ToString("B"),
                 RealmName = realmName
             };
@@ -704,7 +853,12 @@ internal sealed class IconLayoutPersistenceService
 
     private static SelectedIconVariant SelectVariant(DesktopIconLayout layout, DisplayTopologySnapshot currentTopology)
     {
-        var exact = layout.Variants
+        // Never restore a snapshot containing coordinates outside the virtual bounds it recorded.
+        var validVariants = layout.Variants
+            .Where(IsVariantWithinSourceBounds)
+            .ToList();
+
+        var exact = validVariants
             .Where(v => string.Equals(v.DisplayTopologyKey, currentTopology.Key, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(v => v.SavedAt)
             .FirstOrDefault();
@@ -713,218 +867,136 @@ internal sealed class IconLayoutPersistenceService
             return new SelectedIconVariant("exact-topology", exact.Icons, exact.DisplayTopology);
         }
 
-        var sameFamily = layout.Variants
-            .Where(v => !string.IsNullOrWhiteSpace(v.DisplayTopologyFamilyKey) &&
-                        string.Equals(v.DisplayTopologyFamilyKey, currentTopology.FamilyKey, StringComparison.OrdinalIgnoreCase))
+        // Older layouts may not contain physical monitor identity. Geometry is accepted
+        // only when the physical monitor can still be identified without relying on GDI labels.
+        var exactGeometry = validVariants
+            .Where(v => HasSameExactTopologyGeometry(v.DisplayTopology, currentTopology))
             .OrderByDescending(v => v.SavedAt)
             .FirstOrDefault();
-        if (sameFamily is not null)
+        if (exactGeometry is not null)
         {
-            return new SelectedIconVariant("same-monitor-family-best-effort", sameFamily.Icons, sameFamily.DisplayTopology);
+            return new SelectedIconVariant("exact-topology-device-renumbered", exactGeometry.Icons, exactGeometry.DisplayTopology);
         }
 
-        var latest = layout.Variants
-            .OrderByDescending(v => v.SavedAt)
-            .FirstOrDefault();
-        if (latest is not null)
-        {
-            return new SelectedIconVariant("latest-topology-best-effort", latest.Icons, latest.DisplayTopology);
-        }
-
-        return new SelectedIconVariant("legacy-icons", layout.Icons, layout.DisplayTopology);
-    }
-
-    private static IReadOnlyList<DesktopIconPosition> EnrichIconsWithDisplayTopology(IEnumerable<DesktopIconPosition> icons, DisplayTopologySnapshot topology)
-    {
-        return icons.Select(icon => EnrichIcon(icon, topology)).ToList();
-    }
-
-    private static DesktopIconPosition EnrichIcon(DesktopIconPosition icon, DisplayTopologySnapshot topology)
-    {
-        var screen = FindScreenForPoint(topology, icon.X, icon.Y);
-        if (screen is null)
-        {
-            return icon;
-        }
-
-        var relativeX = icon.X - screen.BoundsX;
-        var relativeY = icon.Y - screen.BoundsY;
-        return new DesktopIconPosition
-        {
-            ItemKey = icon.ItemKey,
-            DisplayName = icon.DisplayName,
-            ShellDisplayName = icon.ShellDisplayName,
-            ShellParsingName = icon.ShellParsingName,
-            IdentityKeys = icon.IdentityKeys.ToList(),
-            X = icon.X,
-            Y = icon.Y,
-            ScreenDeviceName = screen.DeviceName,
-            ScreenRelativeX = relativeX,
-            ScreenRelativeY = relativeY,
-            ScreenRelativeXRatio = screen.BoundsWidth <= 0 ? 0 : relativeX / (double)screen.BoundsWidth,
-            ScreenRelativeYRatio = screen.BoundsHeight <= 0 ? 0 : relativeY / (double)screen.BoundsHeight
-        };
-    }
-
-    private static List<DesktopIconPosition> AdaptIconsToCurrentTopology(
-        IReadOnlyList<DesktopIconPosition> icons,
-        DisplayTopologySnapshot? sourceTopology,
-        DisplayTopologySnapshot currentTopology)
-    {
-        if (currentTopology.Screens.Count == 0)
-        {
-            return icons.ToList();
-        }
-
-        return icons.Select(icon => AdaptIconToCurrentTopology(icon, currentTopology)).ToList();
-    }
-
-    private static DesktopIconPosition AdaptIconToCurrentTopology(DesktopIconPosition icon, DisplayTopologySnapshot currentTopology)
-    {
-        var targetScreen = currentTopology.Screens.FirstOrDefault(s =>
-                !string.IsNullOrWhiteSpace(icon.ScreenDeviceName) &&
-                string.Equals(s.DeviceName, icon.ScreenDeviceName, StringComparison.OrdinalIgnoreCase))
-            ?? currentTopology.Screens.FirstOrDefault(s => s.Primary)
-            ?? currentTopology.Screens.First();
-
-        var x = icon.X;
-        var y = icon.Y;
-        if (icon.ScreenRelativeXRatio > 0 || icon.ScreenRelativeYRatio > 0)
-        {
-            x = targetScreen.BoundsX + (int)Math.Round(icon.ScreenRelativeXRatio * targetScreen.BoundsWidth);
-            y = targetScreen.BoundsY + (int)Math.Round(icon.ScreenRelativeYRatio * targetScreen.BoundsHeight);
-        }
-        else if (!string.IsNullOrWhiteSpace(icon.ScreenDeviceName))
-        {
-            x = targetScreen.BoundsX + icon.ScreenRelativeX;
-            y = targetScreen.BoundsY + icon.ScreenRelativeY;
-        }
-
-        x = Math.Clamp(x, targetScreen.BoundsX, targetScreen.BoundsX + Math.Max(0, targetScreen.BoundsWidth - 1));
-        y = Math.Clamp(y, targetScreen.BoundsY, targetScreen.BoundsY + Math.Max(0, targetScreen.BoundsHeight - 1));
-
-        return new DesktopIconPosition
-        {
-            ItemKey = icon.ItemKey,
-            DisplayName = icon.DisplayName,
-            ShellDisplayName = icon.ShellDisplayName,
-            ShellParsingName = icon.ShellParsingName,
-            IdentityKeys = icon.IdentityKeys.ToList(),
-            X = x,
-            Y = y,
-            ScreenDeviceName = targetScreen.DeviceName,
-            ScreenRelativeX = x - targetScreen.BoundsX,
-            ScreenRelativeY = y - targetScreen.BoundsY,
-            ScreenRelativeXRatio = targetScreen.BoundsWidth <= 0 ? 0 : (x - targetScreen.BoundsX) / (double)targetScreen.BoundsWidth,
-            ScreenRelativeYRatio = targetScreen.BoundsHeight <= 0 ? 0 : (y - targetScreen.BoundsY) / (double)targetScreen.BoundsHeight
-        };
-    }
-
-    private static DisplayScreenInfo? FindScreenForPoint(DisplayTopologySnapshot topology, int x, int y)
-    {
-        var containing = topology.Screens.FirstOrDefault(screen =>
-            x >= screen.BoundsX && x < screen.BoundsX + screen.BoundsWidth &&
-            y >= screen.BoundsY && y < screen.BoundsY + screen.BoundsHeight);
-        if (containing is not null)
-        {
-            return containing;
-        }
-
-        return topology.Screens
-            .OrderBy(screen => DistanceSquaredToScreen(screen, x, y))
-            .FirstOrDefault();
-    }
-
-    private static long DistanceSquaredToScreen(DisplayScreenInfo screen, int x, int y)
-    {
-        var centerX = screen.BoundsX + screen.BoundsWidth / 2;
-        var centerY = screen.BoundsY + screen.BoundsHeight / 2;
-        var dx = centerX - x;
-        var dy = centerY - y;
-        return (long)dx * dx + (long)dy * dy;
-    }
-
-    private static HashSet<string> BuildIconIdentitySet(IEnumerable<DesktopIconPosition> icons)
-    {
-        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var icon in icons)
-        {
-            foreach (var key in EnumerateIconIdentityKeys(icon))
+        // Restore by physical monitor identity, not by the current Primary role.
+        // Windows may legitimately change which screen is Primary when displays are
+        // connected or disconnected; icons saved on every still-connected monitor must
+        // return to that same physical monitor without being redirected to Primary.
+        var compatibleMonitorVariant = validVariants
+            .Select(variant => new
             {
-                keys.Add(key);
+                Variant = variant,
+                MatchedMonitors = MonitorLayoutMapper.CountMatchingMonitors(variant.DisplayTopology, currentTopology),
+                SourceMonitorCount = variant.DisplayTopology?.Screens.Count ?? 0
+            })
+            .Where(candidate => candidate.MatchedMonitors > 0)
+            .OrderByDescending(candidate => candidate.MatchedMonitors)
+            .ThenByDescending(candidate => candidate.SourceMonitorCount == 0
+                ? 0
+                : candidate.MatchedMonitors / (double)candidate.SourceMonitorCount)
+            .ThenByDescending(candidate => candidate.Variant.SavedAt)
+            .FirstOrDefault();
+
+        if (compatibleMonitorVariant is not null)
+        {
+            return new SelectedIconVariant(
+                "matching-physical-monitors",
+                compatibleMonitorVariant.Variant.Icons,
+                compatibleMonitorVariant.Variant.DisplayTopology);
+        }
+
+        // A very old single-screen snapshot with no topology metadata can be used only
+        // when there is exactly one possible target display.
+        if (layout.Icons.Count > 0 &&
+            layout.DisplayTopology is null &&
+            currentTopology.Screens.Count == 1 &&
+            ArePositionsWithinTopologyBounds(layout.Icons, layout.DisplayTopology, out _))
+        {
+            return new SelectedIconVariant("legacy-single-screen", layout.Icons, null);
+        }
+
+        if (validVariants.Count == 0 &&
+            !ArePositionsWithinTopologyBounds(layout.Icons, layout.DisplayTopology, out _))
+        {
+            return new SelectedIconVariant("no-valid-layout", [], layout.DisplayTopology);
+        }
+
+        return new SelectedIconVariant("no-compatible-layout", [], currentTopology);
+    }
+
+    private static bool IsVariantWithinSourceBounds(DesktopIconLayoutVariant variant)
+        => ArePositionsWithinTopologyBounds(variant.Icons, variant.DisplayTopology, out _);
+
+    private static bool ArePositionsWithinTopologyBounds(
+        IReadOnlyCollection<DesktopIconPosition> icons,
+        DisplayTopologySnapshot? topology,
+        out List<DesktopIconPosition> outsideBounds)
+    {
+        outsideBounds = [];
+        if (topology is null || topology.VirtualBoundsWidth <= 0 || topology.VirtualBoundsHeight <= 0)
+        {
+            return true;
+        }
+
+        var minX = (long)topology.VirtualBoundsX;
+        var minY = (long)topology.VirtualBoundsY;
+        var maxX = minX + topology.VirtualBoundsWidth;
+        var maxY = minY + topology.VirtualBoundsHeight;
+        outsideBounds = icons
+            .Where(icon => icon.X < minX || icon.X >= maxX || icon.Y < minY || icon.Y >= maxY)
+            .ToList();
+        return outsideBounds.Count == 0;
+    }
+
+    private static bool HasSameExactTopologyGeometry(
+        DisplayTopologySnapshot? source,
+        DisplayTopologySnapshot current)
+    {
+        if (source is null ||
+            source.VirtualBoundsX != current.VirtualBoundsX ||
+            source.VirtualBoundsY != current.VirtualBoundsY ||
+            source.VirtualBoundsWidth != current.VirtualBoundsWidth ||
+            source.VirtualBoundsHeight != current.VirtualBoundsHeight ||
+            source.Screens.Count != current.Screens.Count)
+        {
+            return false;
+        }
+
+        var sourceScreens = OrderScreensByPosition(source.Screens);
+        var currentScreens = OrderScreensByPosition(current.Screens);
+        for (var index = 0; index < sourceScreens.Count; index++)
+        {
+            if (!SameScreenGeometry(sourceScreens[index], currentScreens[index]))
+            {
+                return false;
             }
         }
 
-        return keys;
+        return true;
     }
 
-    private static bool IconMatchesExisting(DesktopIconPosition icon, HashSet<string> existingIdentityKeys)
-    {
-        return EnumerateIconIdentityKeys(icon).Any(existingIdentityKeys.Contains);
-    }
+    private static List<DisplayScreenInfo> OrderScreensByPosition(IEnumerable<DisplayScreenInfo> screens)
+        => screens
+            .OrderBy(screen => screen.BoundsX)
+            .ThenBy(screen => screen.BoundsY)
+            .ThenBy(screen => screen.BoundsWidth)
+            .ThenBy(screen => screen.BoundsHeight)
+            .ToList();
 
-    private static IEnumerable<string> EnumerateIconIdentityKeys(DesktopIconPosition icon)
-    {
-        if (!string.IsNullOrWhiteSpace(icon.ItemKey))
-        {
-            yield return "item:" + icon.ItemKey.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(icon.ShellParsingName))
-        {
-            yield return "parsing:" + icon.ShellParsingName.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(icon.ShellDisplayName))
-        {
-            yield return "shell-display:" + icon.ShellDisplayName.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(icon.DisplayName))
-        {
-            yield return "display:" + icon.DisplayName.Trim();
-        }
-
-        foreach (var identity in icon.IdentityKeys.Where(k => !string.IsNullOrWhiteSpace(k)))
-        {
-            yield return "identity:" + identity.Trim();
-        }
-    }
-
-    private static string LayoutFingerprint(IEnumerable<DesktopIconPosition> icons)
-    {
-        var builder = new StringBuilder();
-        foreach (var icon in icons
-                     .Where(i => !string.IsNullOrWhiteSpace(i.ItemKey))
-                     .OrderBy(i => i.ItemKey, StringComparer.OrdinalIgnoreCase))
-        {
-            builder.Append(icon.ItemKey).Append('|').Append(icon.X).Append('|').Append(icon.Y).Append('\n');
-        }
-
-        var bytes = Encoding.UTF8.GetBytes(builder.ToString());
-        return Convert.ToHexString(SHA256.HashData(bytes));
-    }
-
-    private sealed record PreservedVariantFingerprint(string TopologyKey, string ContentFingerprint);
-
-    private readonly record struct SelectedIconVariant(string MatchKind, List<DesktopIconPosition> Icons, DisplayTopologySnapshot? SourceTopology);
-}
-
-internal sealed record IconLayoutVariantFileSnapshot(
-    string DisplayTopologyKey,
-    DateTimeOffset SavedAt,
-    int IconCount,
-    string Summary);
+    private static bool SameScreenGeometry(DisplayScreenInfo left, DisplayScreenInfo right)
+        => MonitorLayoutMapper.AreSamePhysicalMonitor(left, right) &&
+           left.BoundsX == right.BoundsX &&
+           left.BoundsY == right.BoundsY &&
+           left.BoundsWidth == right.BoundsWidth &&
+           left.BoundsHeight == right.BoundsHeight &&
+           left.WorkingX == right.WorkingX &&
+           left.WorkingY == right.WorkingY &&
+           left.WorkingWidth == right.WorkingWidth &&
+           left.WorkingHeight == right.WorkingHeight &&
+           left.EffectiveDpiX == right.EffectiveDpiX &&
+           left.EffectiveDpiY == right.EffectiveDpiY &&
+           left.ScalePercent == right.ScalePercent &&
+           string.Equals(left.Orientation, right.Orientation, StringComparison.OrdinalIgnoreCase);
 
 
-/// <summary>
-/// A bounded automatic restore waited for Explorer to expose a stable, exact target-realm view
-/// but reached its configured upper bound. This is a visible transient readiness result, not
-/// evidence that the worker, layout file or Desktop mapping is corrupt.
-/// </summary>
-internal sealed class ShellViewReadinessTimeoutException : TimeoutException
-{
-    public ShellViewReadinessTimeoutException(string message) : base(message)
-    {
-    }
-}
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

@@ -1,5 +1,170 @@
 # Changelog
 
+## v0.8.6 — Dynamic virtual desktops, native Desktop protection and installer hardening
+
+> Independently maintained DeskRealm fork. Original project by Ayahua; fork-specific changes maintained by AmirhoseiNx4. This is not an official upstream release.
+
+### Added
+- Added a count-independent parser for the complete Windows `VirtualDesktopIDs` registry value. Each 16-byte GUID is parsed without a fixed application desktop-count cap.
+- Added regression coverage for desktop lists containing 1, 2, 3, 4, 5, 10, 32 and 64 GUID records, including malformed and empty registry values.
+- Added a reusable policy for identifying the original Windows Desktop by its assigned GUID and canonical path, rather than assuming a desktop number or visible name.
+- Added validation for legacy number-based hotkey keys without an artificial 32-desktop ceiling.
+
+### Fixed
+- Prevented the initial original-Desktop association path from saving an icon layout for the native Windows Desktop.
+- Prevented deleted-desktop recovery from treating the user's original Windows Desktop folder as a disposable managed realm folder.
+- Centralised managed-folder path checks so the original Desktop and the managed-root directory itself cannot be treated as ordinary managed realm folders.
+- Made installer file-version metadata follow the release version instead of retaining a hard-coded older version.
+- Hardened the Setup build script so a stale installer cannot be mistaken for a successful new build.
+- Added conditional uninstall cleanup for the DeskRealm Windows startup entry, without deleting another executable's startup value or user data.
+
+### Compatibility and safety
+- Desktop identity remains based on Windows virtual-desktop GUIDs; current ordering and visible names are not used as persistent identity.
+- No three-, four-, five- or 32-desktop application limit is introduced.
+- The original Windows Desktop remains under Explorer's native icon-placement behaviour.
+- The installer remains a single per-user `DeskRealm-Setup.exe`, uses the fixed install directory, requires no Administrator rights and creates a Start Menu shortcut only.
+- Ordinary uninstall removes application files and the DeskRealm startup entry while preserving configuration, managed realm folders, icon layouts, wallpapers and recovery backups.
+- Original Apache-2.0 licensing and upstream attribution are retained.
+
+### Validation
+- The deterministic regression harness passes, including the new desktop-count and GUID-parser tests.
+- The live Windows display integration check passes on the current three-monitor configuration.
+- The current Windows session exposes four virtual desktops; the release checks did not create, delete or reorder them.
+- Release build and installer smoke-test results are recorded in [v0.8.6 release control](docs/validation/v0.8.6-release-control.md).
+
+### Attribution
+Original DeskRealm project by Ayahua. Fork-specific changes maintained by AmirhoseiNx4. Licensed under Apache-2.0; see LICENSE, NOTICE and FORK_MAINTENANCE.md.
+
+## v0.8.5 — Native Windows Desktop placement and per-monitor layout isolation
+
+> Independently maintained DeskRealm fork. Original project by Ayahua; this fork's changes are maintained by AmirhoseiNx4. This is not an official upstream release.
+
+### Fixed
+- The original Windows Desktop (Desktop 1) is no longer captured, saved, restored, locked, or deleted by DeskRealm's icon-layout manager. Windows Explorer remains responsible for its native icon placement, including Primary-display changes.
+- Automatic desktop switching, display-topology recovery, startup reconciliation, manual Save/Restore, and Shell-readiness retries all skip the native Desktop.
+- The Icon Layout manager omits the native Desktop, while managed virtual desktops retain their independent per-monitor layouts and physical-monitor identity mapping.
+- Legacy icon-layout files for the native Desktop are preserved on disk but are no longer read or modified.
+
+### Validation
+- Added regression tests for native Desktop path classification, including case-insensitive and trailing-separator handling.
+- Retained the v0.8.3 per-monitor regression suite covering Primary-role changes, GDI display renumbering, disconnected monitors, and same-physical-monitor restoration.
+- Release build and Setup installation must pass before the local upgrade is considered complete.
+
+## v0.8.4 — Safe virtual-desktop storage, deletion recovery, and single Setup installer
+
+> Independently maintained DeskRealm fork. Original project by Ayahua; this fork's changes are maintained by AmirhoseiNx4. This is not an official upstream release.
+
+### Added
+- Added a fixed per-user managed-folder root at %LOCALAPPDATA%\DeskRealm\Realms, keeping virtual-desktop folders out of the physical Windows Desktop.
+- Added configuration schema v20 migration for installations that used the old Desktop\DeskRealm default. The migration relocates the existing folders, rewrites path-based references, preserves custom roots, and refuses conflicting or linked entries instead of overwriting them.
+- Added SHA-256-verified recovery copies for deleted virtual desktops under Documents\DeskRealm Backups, including managed files, icon layouts, wallpapers, and a recovery manifest.
+- Added regression coverage for deleted-desktop backup verification, folder retirement, stale-layout cleanup, same-name desktop recreation, and protection of still-live shared folders.
+- Added a single per-user DeskRealm-Setup.exe installer with a fixed installation directory, Start Menu shortcut, and no Desktop shortcut.
+
+### Fixed
+- Fixed deleted virtual desktops leaving behind active folders and icon-layout files that could be reused by a newly created desktop with the same visible name.
+- Fixed stale archived profiles being eligible for automatic reuse. A deleted desktop's backup is kept for manual recovery and is never loaded automatically into a new desktop.
+- Ensured folder and layout retirement occurs only after the recovery copy is verified. If backup creation or verification fails, the original desktop data remains untouched.
+- Kept the original Windows Desktop path separate from managed virtual-desktop storage.
+
+### Compatibility and safety
+- Existing virtual-desktop GUIDs, assignments, icon layouts, wallpapers, and user settings are preserved during the storage-root migration.
+- Custom managed-folder roots are preserved; only the old built-in Desktop\DeskRealm default is migrated.
+- Ordinary uninstall removes application files and the Start Menu shortcut but does not delete configuration, managed desktop folders, or recovery backups.
+- Public distribution is a single Setup.exe plus SHA256SUMS.txt. No Portable or ZIP install package is produced.
+
+### Validation
+- Release application build completed with zero compiler warnings and zero errors.
+- Per-monitor and deleted-desktop regression harness passed.
+- The current user's four managed desktop folders were migrated to the LocalAppData root, with all eight files SHA-256 verified against a separate Documents backup.
+- Final Setup compilation, installation, upgrade, and uninstall smoke tests must pass before publishing the GitHub release.
+
+## v0.8.3 — Multi-monitor layout reliability and release hardening
+
+> Independently maintained DeskRealm fork. Original project by Ayahua; this fork's changes are maintained by AmirhoseiNx4. This is not an official upstream release.
+
+### Added
+- Added Windows Display Configuration (CCD) monitor identity capture so saved layouts can follow the same physical display when Windows renumbers GDI labels.
+- Added per-monitor icon layout mapping, relative-coordinate scaling, and regression coverage for display reconnection, resolution changes, Primary-role changes, and disconnected monitors.
+- Added a release regression harness for physical monitor mapping and safe legacy-layout handling.
+- Added install metadata, Start Menu and optional desktop shortcuts, Windows uninstall registration, and a per-user uninstall path.
+
+### Fixed
+- Fixed icon layouts being treated as one Primary-monitor layout. Icons are now restored to the same connected physical monitor where they were saved, regardless of which connected monitor Windows currently marks Primary.
+- Fixed Primary-monitor changes preventing restoration of icons on other still-connected monitors.
+- Prevented a recycled GDI label such as `DISPLAY2` from redirecting an icon to a different known physical monitor.
+- Prevented icons belonging to disconnected displays from being moved onto the remaining display or the current Primary monitor.
+- Prevented a saved physical identity from borrowing geometry from a different source display when its original monitor is missing.
+- Preserved the user's icon collection order; no coordinate-based sorting is applied.
+- Refused to save captures with off-screen or unmapped icon positions, preserving the previous valid layout instead.
+- Required repeated stable verification of the full target icon set after Explorer reflow; a transient one-time match is no longer reported as a verified restore.
+- Preserved existing topology variants when a new monitor arrangement is saved.
+- Corrected the uninstaller so its optional user-data cleanup removes DeskRealm's log folder, not the entire LocalAppData\DeskRealm directory or unrelated source checkouts.
+
+### Compatibility and safety
+- Layout schema version is now 4; older JSON layouts remain readable.
+- Legacy GDI-only layouts are matched by GDI name only when neither the saved icon nor the saved/current display snapshots provide a physical identity. If a physical identity is known on either side, DeskRealm will not guess from a legacy label.
+- Windows remains responsible for Primary-display selection and its native display settings. DeskRealm does not change monitor order or toggle Auto Arrange.
+- Existing user configuration, wallpapers, and icon layouts are preserved during install and ordinary uninstall. Removing user data requires the explicit `-RemoveUserConfig` option.
+
+### Validation
+- Release build completed with zero compiler warnings and zero errors.
+- The per-monitor regression harness covers simulated three-monitor layouts and an opt-in live Windows CCD integration check.
+- Public release still requires the final clean-install/upgrade/uninstall smoke test and GitHub Actions validation.
+
+## Development milestones (not separately published)
+
+### v0.7.6 — Internal pre-release candidate (superseded by v0.8.3)
+
+Internal pre-release milestone; not separately published.
+
+### Fixed
+- Removed the forced Primary-monitor remapping from icon capture, save, locked-layout merge, and restore.
+- Each captured icon now records the physical monitor identity reported by Windows Display Configuration (CCD), plus its monitor-relative position.
+- Restore targets the same physical monitor, even when Windows renumbers GDI labels such as DISPLAY1/DISPLAY2 or the monitor changes desktop coordinates.
+- When the Primary monitor changes and no saved variant exists for the new Primary, DeskRealm does not restore an older Primary-specific layout over Windows' native icon movement. It keeps the current positions and records a separate topology variant. If a matching variant already exists, that variant is restored.
+- When a saved monitor is disconnected, its icons are not redirected to another connected monitor or to Primary. Windows remains responsible for their temporary placement.
+- Resolution changes adapt coordinates only on the same physical monitor. Unknown, missing, or ambiguous monitor identities are skipped safely rather than guessed.
+- Older v0.7.5 layouts remain readable; their saved GDI display names are used only as a compatibility fallback when the new physical identity is not present in the old snapshot.
+- Icon layout files now use schema version 4. Existing layout variants are preserved when new topology baselines are saved.
+
+### Windows integration
+- Windows remains responsible for Primary-display selection and its native icon movement.
+- DeskRealm preserves per-monitor positions and does not change Auto Arrange, display settings, or monitor order.
+
+### v0.7.5 — Internal pre-release candidate (superseded by v0.8.3)
+
+Internal pre-release milestone; not separately published.
+
+### Fixed
+- Every icon save and restore now targets the Windows Primary monitor, including exact-topology restores. Older snapshots that placed icons on secondary monitors are mapped by their relative position onto the current Primary monitor.
+- Layout saves and locked-layout merges normalize all icon coordinates to the current Primary monitor and preserve the saved icon collection order; no coordinate-based sorting is applied.
+- The Primary monitor is required to be unambiguous. If Windows reports zero or multiple Primary monitors, DeskRealm refuses to guess and leaves the saved layout untouched.
+- Explorer Auto Arrange is checked before icon capture and restore. If it is enabled, DeskRealm refuses to save/apply a custom layout instead of allowing Windows to silently reorder icons. DeskRealm does not toggle this Windows setting.
+
+### Wallpaper
+- Existing per-virtual-desktop static wallpaper assignment remains keyed by each Windows virtual-desktop GUID. Each realm can retain its own managed image copy and apply it when that realm becomes active.
+- Live/animated wallpaper playback is not provided by DeskRealm; its wallpaper feature uses Windows static desktop backgrounds.
+
+
+
+### v0.7.4 — Internal pre-release candidate (superseded by v0.8.3)
+
+Internal pre-release milestone; not separately published.
+
+### Fixed
+- Display topology keys no longer depend on volatile Windows GDI labels such as `DISPLAY1` and `DISPLAY2`; monitor geometry is compared in deterministic order.
+- Existing v0.7.3 layout variants remain compatible when Windows renumbers monitors.
+- Best-effort layout adaptation now uses the saved source topology and screen geometry before considering GDI names.
+- Layout snapshots with coordinates outside their recorded virtual display bounds are ignored, and new invalid captures are not allowed to overwrite a valid saved layout.
+- Icon restore verification rechecks the complete icon set across multiple stable samples so late Explorer reflow cannot silently move an icon after an early successful check.
+
+### Safety
+- Invalid captures preserve the previous saved layout instead of replacing it with off-screen coordinates.
+- Existing realm assignments, desktop folders, and unrelated saved topology variants remain unchanged.
+
+
+
 ## v0.7.0 — Realm Studio: Your Windows Workspaces, Made Visible
 
 Released: 2026-06-25
@@ -219,3 +384,5 @@ DeskRealm v0.7.0 is the Realm Studio release: a full WinUI 3 rework that turns e
 - Per-Windows-virtual-desktop Desktop folder switching.
 - Realm folder creation, assignment and Task View name sync.
 - Tray-first Windows utility model.
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\DeskRealm.App\Services\IconLayoutModels.cs" Link="IconLayoutModels.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\IconLayoutManagementPolicy.cs" Link="IconLayoutManagementPolicy.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\VirtualDesktopNumberPolicy.cs" Link="VirtualDesktopNumberPolicy.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\VirtualDesktopIdParser.cs" Link="VirtualDesktopIdParser.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\PrimaryMonitorLayoutMapper.cs" Link="MonitorLayoutMapper.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\DisplayTopologyService.cs" Link="DisplayTopologyService.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\DisplayConfigMonitorIdentityService.cs" Link="DisplayConfigMonitorIdentityService.cs" />
+    <Compile Include="..\..\src\DeskRealm.App\Services\DeletedRealmBackupService.cs" Link="DeletedRealmBackupService.cs" />
+  </ItemGroup>
+</Project>
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

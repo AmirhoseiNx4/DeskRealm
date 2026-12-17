@@ -14,13 +14,13 @@
     <ApplicationIcon>Assets\DeskRealm.ico</ApplicationIcon>
     <AssemblyName>DeskRealm.App</AssemblyName>
     <RootNamespace>DeskRealm.App</RootNamespace>
-    <Version>0.7.0</Version>
-    <Authors>Ayahua</Authors>
-    <Company>Ayahua</Company>
-    <Copyright>Copyright (c) 2026 Ayahua</Copyright>
+    <Version>0.8.6</Version>
+    <Authors>Ayahua; AmirhoseiNx4</Authors>
+    <Company>DeskRealm (original author: Ayahua; independent fork maintainer: AmirhoseiNx4)</Company>
+    <Copyright>Copyright (c) 2026 Ayahua; fork modifications Copyright (c) 2026 AmirhoseiNx4</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/ekimaku/DeskRealm</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/ekimaku/DeskRealm</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/AmirhoseiNx4/DeskRealm</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/AmirhoseiNx4/DeskRealm</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
@@ -41,3 +41,5 @@
     <Content Update="Assets\DeskRealm.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

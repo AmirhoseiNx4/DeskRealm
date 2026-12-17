@@ -329,13 +329,13 @@ public sealed partial class MainWindow : Window
     {
         var allowed = await ModalHost.ConfirmAsync(
             $"Delete the realm \"{realm.DesktopName}\"?",
-            "DeskRealm will activate this desktop, then send Win+Ctrl+F4. Windows will move its windows to a remaining desktop. Deletion is refused for the final desktop, the default realm, or an active realm/layout/variant lock. The DeskRealm profile will be archived for explicit reuse later.",
+            "DeskRealm will activate this desktop, save a verified recovery copy of its files, icon layout and wallpaper under Documents\\DeskRealm Backups, then send Win+Ctrl+F4. After Windows confirms deletion, the old active folder and layout are retired. A new desktop with the same name starts empty; the recovery copy is never reused automatically and can be deleted from Documents whenever you no longer need it. Deletion is refused for the final desktop, the default realm, or an active realm/layout/variant lock.",
             "Delete desktop");
         if (!allowed) return;
 
         if (await RunSafeAsync(() => _runtime.DeleteVirtualDesktopAsync(realm.DesktopId)))
         {
-            StatusText.Text = $"Realm deleted: {realm.DesktopName}.";
+            StatusText.Text = $"Realm deleted: {realm.DesktopName}. Recovery copy (if there was desktop data) is in Documents\\DeskRealm Backups.";
         }
     }
 
@@ -535,3 +535,5 @@ public sealed partial class MainWindow : Window
         HideToTray();
     }
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

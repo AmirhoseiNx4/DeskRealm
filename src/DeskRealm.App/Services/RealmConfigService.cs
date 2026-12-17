@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace DeskRealm.App.Services;
@@ -24,7 +25,7 @@ internal sealed class RealmConfigService
             var initial = new RealmConfig
             {
                 OriginalDesktopPath = currentDesktopPath,
-                RealmsRoot = Path.Combine(currentDesktopPath, "DeskRealm"),
+                RealmsRoot = AppPaths.RealmsRoot,
                 Enabled = true,
                 InitialDesktopImportPromptCompleted = false
             };
@@ -53,9 +54,11 @@ internal sealed class RealmConfigService
 
         if (string.IsNullOrWhiteSpace(config.RealmsRoot))
         {
-            config.RealmsRoot = Path.Combine(config.OriginalDesktopPath, "DeskRealm");
-            _logger.Warn($"realmsRoot missing: initialized to {config.RealmsRoot}");
+            config.RealmsRoot = AppPaths.RealmsRoot;
+            _logger.Warn($"realmsRoot missing: initialized to the standard application-data location {config.RealmsRoot}");
         }
+
+        MigrateLegacyRealmsRoot(config);
 
         if (config.Version < 2)
         {
@@ -217,6 +220,234 @@ internal sealed class RealmConfigService
         return config;
     }
 
+
+    private void MigrateLegacyRealmsRoot(RealmConfig config)
+    {
+        var desiredRoot = Path.GetFullPath(AppPaths.RealmsRoot);
+        var configuredRoot = Path.GetFullPath(config.RealmsRoot!);
+        var originalDesktop = Path.GetFullPath(config.OriginalDesktopPath!);
+        var legacyDefaultRoot = Path.GetFullPath(Path.Combine(originalDesktop, "DeskRealm"));
+
+        // Preserve an intentionally customized root. Only migrate the old built-in
+        // Desktop\\DeskRealm location that previous releases created by default.
+        if (!PathsEqual(configuredRoot, legacyDefaultRoot))
+        {
+            _logger.Info($"Config migration v20: custom realms root preserved at '{configuredRoot}'.");
+            return;
+        }
+
+        if (!PathsEqual(configuredRoot, desiredRoot))
+        {
+            var parent = Path.GetDirectoryName(desiredRoot)
+                ?? throw new InvalidOperationException($"Cannot determine the parent of the DeskRealm data folder: {desiredRoot}");
+            Directory.CreateDirectory(parent);
+
+            if (Directory.Exists(configuredRoot))
+            {
+                if (Directory.Exists(desiredRoot))
+                {
+                    EnsureNoConflictingRealmEntries(configuredRoot, desiredRoot);
+                    MergeRealmDirectory(configuredRoot, desiredRoot);
+                }
+                else
+                {
+                    Directory.Move(configuredRoot, desiredRoot);
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(desiredRoot);
+            }
+
+            RewriteRealmPathReferences(config, configuredRoot, desiredRoot);
+        }
+        else
+        {
+            Directory.CreateDirectory(desiredRoot);
+        }
+
+        config.RealmsRoot = desiredRoot;
+        _logger.Info(
+            $"Config migration v20: managed virtual-desktop folders moved from the physical Desktop to '{desiredRoot}'. " +
+            "The original Windows Desktop folder and its assignment were left unchanged.");
+    }
+
+    private static void RewriteRealmPathReferences(RealmConfig config, string oldRoot, string newRoot)
+    {
+        config.Assignments ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        config.ArchivedRealmProfiles ??= new Dictionary<string, ArchivedRealmProfile>(StringComparer.OrdinalIgnoreCase);
+        config.RealmWallpapers ??= new Dictionary<string, RealmWallpaper>(StringComparer.OrdinalIgnoreCase);
+        config.LockedRealms ??= new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var key in config.Assignments.Keys.ToList())
+        {
+            config.Assignments[key] = RewritePathUnderRoot(config.Assignments[key], oldRoot, newRoot);
+        }
+
+        foreach (var profile in config.ArchivedRealmProfiles.Values)
+        {
+            if (profile is not null)
+            {
+                profile.RealmAssignment = RewritePathUnderRoot(profile.RealmAssignment, oldRoot, newRoot);
+                if (profile.Wallpaper is not null)
+                {
+                    profile.Wallpaper.ManagedPath = RewritePathUnderRoot(profile.Wallpaper.ManagedPath, oldRoot, newRoot);
+                }
+            }
+        }
+
+        foreach (var wallpaper in config.RealmWallpapers.Values)
+        {
+            if (wallpaper is not null)
+            {
+                wallpaper.ManagedPath = RewritePathUnderRoot(wallpaper.ManagedPath, oldRoot, newRoot);
+            }
+        }
+
+        var migratedLocks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in config.LockedRealms)
+        {
+            var key = RewritePathUnderRoot(pair.Key, oldRoot, newRoot);
+            migratedLocks[key] = pair.Value;
+        }
+
+        config.LockedRealms = migratedLocks;
+    }
+
+    private static string RewritePathUnderRoot(string? path, string oldRoot, string newRoot)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        {
+            return path ?? string.Empty;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        if (!IsSameOrChildPath(fullPath, oldRoot))
+        {
+            return path;
+        }
+
+        var relativePath = Path.GetRelativePath(oldRoot, fullPath);
+        return relativePath == "."
+            ? newRoot
+            : Path.Combine(newRoot, relativePath);
+    }
+
+    private static void EnsureNoConflictingRealmEntries(string source, string destination)
+    {
+        foreach (var sourceEntry in Directory.EnumerateFileSystemEntries(source))
+        {
+            var attributes = File.GetAttributes(sourceEntry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException(
+                    $"DeskRealm cannot safely migrate a linked or reparse-point item: '{sourceEntry}'. " +
+                    "The original Desktop data was left in place.");
+            }
+
+            var destinationEntry = Path.Combine(destination, Path.GetFileName(sourceEntry));
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (File.Exists(destinationEntry))
+                {
+                    throw new IOException(
+                        $"DeskRealm migration found a file/folder conflict at '{destinationEntry}'. " +
+                        "The original Desktop data was left in place.");
+                }
+
+                if (Directory.Exists(destinationEntry))
+                {
+                    EnsureNoConflictingRealmEntries(sourceEntry, destinationEntry);
+                }
+
+                continue;
+            }
+
+            if (Directory.Exists(destinationEntry))
+            {
+                throw new IOException(
+                    $"DeskRealm migration found a folder/file conflict at '{destinationEntry}'. " +
+                    "The original Desktop data was left in place.");
+            }
+
+            if (File.Exists(destinationEntry) && !FilesHaveSameContent(sourceEntry, destinationEntry))
+            {
+                throw new IOException(
+                    $"DeskRealm migration found different files with the same name at '{destinationEntry}'. " +
+                    "The original Desktop data was left in place; resolve this conflict before retrying.");
+            }
+        }
+    }
+
+    private static void MergeRealmDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+
+        foreach (var sourceEntry in Directory.EnumerateFileSystemEntries(source).ToList())
+        {
+            var destinationEntry = Path.Combine(destination, Path.GetFileName(sourceEntry));
+            var attributes = File.GetAttributes(sourceEntry);
+
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (Directory.Exists(destinationEntry))
+                {
+                    MergeRealmDirectory(sourceEntry, destinationEntry);
+                }
+                else
+                {
+                    Directory.Move(sourceEntry, destinationEntry);
+                }
+
+                continue;
+            }
+
+            if (File.Exists(destinationEntry))
+            {
+                // A preflight SHA-256 comparison already confirmed this is an exact duplicate.
+                File.Delete(sourceEntry);
+            }
+            else
+            {
+                File.Move(sourceEntry, destinationEntry);
+            }
+        }
+
+        if (!Directory.EnumerateFileSystemEntries(source).Any())
+        {
+            Directory.Delete(source);
+        }
+    }
+
+    private static bool FilesHaveSameContent(string firstPath, string secondPath)
+    {
+        using var first = File.OpenRead(firstPath);
+        using var second = File.OpenRead(secondPath);
+        var firstHash = SHA256.HashData(first);
+        var secondHash = SHA256.HashData(second);
+        return CryptographicOperations.FixedTimeEquals(firstHash, secondHash);
+    }
+
+    private static bool PathsEqual(string first, string second)
+    {
+        return string.Equals(
+            Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSameOrChildPath(string candidate, string parent)
+    {
+        var fullCandidate = Path.GetFullPath(candidate)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullParent = Path.GetFullPath(parent)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        return PathsEqual(fullCandidate, fullParent) ||
+            fullCandidate.StartsWith(
+                fullParent + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
+    }
 
     private static Dictionary<string, string> NormalizeAssignments(Dictionary<string, string>? assignments)
     {
@@ -445,9 +676,10 @@ internal sealed class RealmConfigService
         var seenCombos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in legacyHotkeys)
         {
-            if (!int.TryParse(pair.Key, out var desktopNumber) || desktopNumber < 1 || desktopNumber > 32)
+            if (!VirtualDesktopNumberPolicy.IsValidLegacyDesktopNumber(pair.Key))
             {
-                throw new InvalidOperationException($"desktopHotkeys contains an invalid desktop key : '{pair.Key}'. Expected value: 1 to 32.");
+                throw new InvalidOperationException(
+                    $"desktopHotkeys contains an invalid desktop key: '{pair.Key}'. Expected a positive desktop number.");
             }
 
             if (string.IsNullOrWhiteSpace(pair.Value))
@@ -565,3 +797,5 @@ internal sealed class RealmConfigService
         File.WriteAllText(AppPaths.ConfigPath, raw);
     }
 }
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]

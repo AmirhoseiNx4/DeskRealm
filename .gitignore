@@ -1,4 +1,6 @@
 # Build output
+*.bak.*
+*.migration.tmp
 bin/
 obj/
 dist/
@@ -39,3 +41,5 @@ DeskRealm_v*.zip
 .local-tools/*
 !.local-tools/README.md
 !.local-tools/Publish-DeskRealmRelease.ps1
+
+[executed on device: AmirhoseiN (889bf381-c08d-4ecd-a0d0-b6a352211e72)]
