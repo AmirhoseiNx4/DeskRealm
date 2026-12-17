@@ -53,10 +53,10 @@ jobs:
           Write-Host "DeskRealm artifact version: $version"
 
       - name: Validate tagged release metadata
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v') || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v'))
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v'))
         shell: pwsh
         run: |
-          $tagVersion = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF.Substring('release/v'.Length) } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } else { $env:GITHUB_REF_NAME.TrimStart('v') }
+          $tagVersion = if ($env:GITHUB_HEAD_REF -like 'release/v*') { $env:GITHUB_HEAD_REF.Substring('release/v'.Length) } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') { $env:GITHUB_REF_NAME.Substring('release/v'.Length) } elseif ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { (Get-Content VERSION.txt -Raw -Encoding UTF8).Trim() }
           $releaseNotes = "docs/release-notes/v$tagVersion.md"
           if (-not (Test-Path -LiteralPath $releaseNotes)) {
             throw "Release notes are missing for tag $env:GITHUB_REF_NAME: $releaseNotes"
@@ -163,7 +163,7 @@ jobs:
   release:
     name: Create GitHub release
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -187,8 +187,10 @@ jobs:
             $env:GITHUB_HEAD_REF.Substring('release/'.Length)
           } elseif ($env:GITHUB_REF -like 'refs/heads/release/v*') {
             $env:GITHUB_REF_NAME.Substring('release/'.Length)
-          } else {
+          } elseif ($env:GITHUB_REF -like 'refs/tags/v*') {
             $env:GITHUB_REF_NAME
+          } else {
+            "v$((Get-Content VERSION.txt -Raw -Encoding UTF8).Trim())"
           }
 
           $existingRelease = gh release view $tag --json url --jq .url 2>$null
