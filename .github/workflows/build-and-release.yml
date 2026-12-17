@@ -47,7 +47,7 @@ jobs:
             $version = $env:GITHUB_REF_NAME.Substring('release/'.Length).TrimStart('v')
           }
           else {
-            $version = "$baseVersion-ci.$env:GITHUB_RUN_NUMBER"
+            $version = $baseVersion
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "DeskRealm artifact version: $version"
@@ -80,7 +80,7 @@ jobs:
         shell: pwsh
         run: |
           $publishDir = Join-Path $pwd 'dist/DeskRealm'
-          dotnet publish src/DeskRealm.App/DeskRealm.App.csproj --configuration Release --runtime win-x64 --self-contained true --output $publishDir --no-restore /p:PublishSingleFile=true /p:WindowsAppSDKSelfContained=true /p:IncludeNativeLibrariesForSelfExtract=true /p:PublishTrimmed=false /p:Version=${{ steps.version.outputs.version }}
+          dotnet publish src/DeskRealm.App/DeskRealm.App.csproj --configuration Release --runtime win-x64 --self-contained true --output $publishDir --no-restore /p:PublishSingleFile=true /p:WindowsAppSDKSelfContained=true /p:IncludeNativeLibrariesForSelfExtract=true /p:PublishTrimmed=false /p:DebugType=None /p:DebugSymbols=false /p:Version=${{ steps.version.outputs.version }}
           if ($LASTEXITCODE -ne 0) {
             throw "dotnet publish failed with exit code $LASTEXITCODE."
           }
@@ -99,25 +99,60 @@ jobs:
       - name: Build the single Setup.exe installer
         shell: pwsh
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $publishDir = Join-Path $pwd 'dist/DeskRealm'
-          $outputDir = Join-Path $pwd 'artifacts/release'
-          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
-          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path -LiteralPath $compiler)) {
-            throw "Inno Setup compiler not found: $compiler"
-          }
-          & $compiler "/DAppVersion=$version" "/DPublishDir=$publishDir" "/DOutputDir=$outputDir" scripts/DeskRealm-Setup.iss
+          & scripts/Build-Setup.ps1 -SkipPublish
           if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup compilation failed with exit code $LASTEXITCODE."
+            throw "Installer build failed with exit code $LASTEXITCODE."
           }
-          $setup = Join-Path $outputDir 'DeskRealm-Setup.exe'
+          $setup = Join-Path $pwd 'artifacts/release/DeskRealm-Setup.exe'
           if (-not (Test-Path -LiteralPath $setup)) {
             throw 'The Setup.exe installer was not created.'
           }
           $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "DeskRealm-Setup.exe SHA-256: $hash" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
-
+      - name: Smoke-test installer install and uninstall
+        shell: pwsh
+        run: |
+          $setup = Join-Path $pwd 'artifacts/release/DeskRealm-Setup.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'DeskRealm-Install-SmokeTest'
+          if (Test-Path -LiteralPath $installDir) {
+            Remove-Item -LiteralPath $installDir -Recurse -Force
+          }
+          $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$installDir")
+          $install = Start-Process -FilePath $setup -ArgumentList $installArgs -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "Silent installation failed with exit code $($install.ExitCode)."
+          }
+          $app = Join-Path $installDir 'DeskRealm.App.exe'
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $app -PathType Leaf)) {
+            throw 'Installed DeskRealm.App.exe is missing.'
+          }
+          if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+            throw 'The DeskRealm uninstaller was not created.'
+          }
+          if ((Get-Item -LiteralPath $app).Length -lt 10000000) {
+            throw 'The installed application executable is unexpectedly small.'
+          }
+          $expectedVersion = (Get-Content VERSION.txt -Raw -Encoding UTF8).Trim()
+          $appVersion = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+          if (-not $appVersion.StartsWith($expectedVersion, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Installed application version '$appVersion' does not match '$expectedVersion'."
+          }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) {
+            throw "Silent uninstallation failed with exit code $($uninstall.ExitCode)."
+          }
+          if (Test-Path -LiteralPath $app) {
+            throw 'DeskRealm.App.exe remains after uninstallation.'
+          }
+          if (Test-Path -LiteralPath $installDir) {
+            $remaining = @(Get-ChildItem -LiteralPath $installDir -Force)
+            if ($remaining.Count -gt 0) {
+              throw "The uninstaller left files behind: $($remaining.Name -join ', ')."
+            }
+            Remove-Item -LiteralPath $installDir -Force
+          }
+          'Silent install/uninstall smoke test passed.' | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
@@ -158,7 +193,15 @@ jobs:
 
           $existingRelease = gh release view $tag --json url --jq .url 2>$null
           if ($LASTEXITCODE -eq 0 -and $existingRelease) {
-            Write-Host "Release $tag already exists at $existingRelease; nothing to recreate."
+            Write-Host "Release $tag already exists at $existingRelease; refreshing its installer asset."
+            gh release edit $tag --title "DeskRealm $tag" --notes-file "docs/release-notes/$tag.md"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not update release notes for $tag."
+            }
+            gh release upload $tag artifacts/release/DeskRealm-Setup.exe --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not replace the installer asset for $tag."
+            }
             exit 0
           }
 

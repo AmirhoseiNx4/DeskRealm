@@ -16,7 +16,6 @@ The Windows x64 installer is the **only official DeskRealm application package**
 
 - Per-user installation under your Windows account; no administrator rights required.
 - Self-contained package; no separate .NET installation required.
-- SHA-256 for version 0.8.6: `78b4ef68316dfd3be0cc987990ed8e50800ec37b9dbce9842a55bf4c60457552`.
 
 GitHub may also display automatic **Source code (ZIP/TAR)** archives. Those contain repository source files; they are not runnable portable editions of DeskRealm.
 
